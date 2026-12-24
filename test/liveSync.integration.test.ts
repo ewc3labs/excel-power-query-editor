@@ -100,12 +100,18 @@ suite('Live sync against a real Excel', function () {
 			workbook
 		);
 
-		// Open it the way a user does, then wait for Excel to register it in the ROT. -PassThru returns
-		// the EXCEL process itself (measured 2026-09-14), which is how teardown knows what is ours.
-		// Minimized, because a window that takes focus takes your typing with it, and a cell being
-		// edited makes Excel reject every call. That failed nine tests on 2026-12-24.
-		excelPid = Number(ps(`(Start-Process ${psQuote(workbook)} -PassThru -WindowStyle Minimized).Id`)) || 0;
-		if (!excelPid) { throw new Error('Start-Process did not report the Excel process it launched'); }
+		// HIDDEN, so it can never take focus. Opened as a normal window it sat rejecting every call in two
+		// runs on 2026-12-24 while someone was working - most likely it had caught their typing, which
+		// puts a cell in edit mode. Minimized did not help: Excel ignored it.
+		// UserControl keeps it running once this launcher's own reference is gone.
+		excelPid = Number(psScript(`
+			$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'
+			Add-Type 'using System; using System.Runtime.InteropServices; public static class Owner { [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }'
+			$xl = New-Object -ComObject Excel.Application
+			$xl.UserControl = $true; $xl.Visible = $false
+			$null = $xl.Workbooks.Open(${psQuote(workbook)})
+			$id = 0; $null = [Owner]::GetWindowThreadProcessId([IntPtr]$xl.Hwnd, [ref]$id); $id`)) || 0;
+		if (!excelPid) { throw new Error('could not identify the Excel process this suite launched'); }
 		const deadline = Date.now() + 90_000;
 		while (Date.now() < deadline) {
 			const listed = ps(
@@ -232,6 +238,46 @@ suite('Live sync against a real Excel', function () {
 
 		assert.strictEqual(rebuilt, source,
 			'a document written through Excel and read back must be byte-identical');
+	});
+
+	test('a cell being edited is reported as busy, and nothing is changed', async () => {
+		// F2 and Esc, posted to our own Excel's grid, so this needs neither focus nor a visible window.
+		const key = (code: number) => psScript(`
+			$ProgressPreference = 'SilentlyContinue'
+			Add-Type @'
+			using System; using System.Text; using System.Runtime.InteropServices;
+			public static class Grid {
+				public delegate bool Each(IntPtr h, IntPtr l);
+				[DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr l);
+				[DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Each e, IntPtr l);
+				[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+				[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+				[DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+				static string Name(IntPtr h) { var s = new StringBuilder(99); GetClassName(h, s, 99); return s.ToString(); }
+				public static bool Press(uint pid, int key) {
+					IntPtr grid = IntPtr.Zero;
+					EnumWindows((h, l) => {
+						uint p; GetWindowThreadProcessId(h, out p);
+						if (p == pid && Name(h) == "XLMAIN") {
+							EnumChildWindows(h, (c, m) => { if (Name(c) != "EXCEL7") return true; grid = c; return false; }, IntPtr.Zero);
+						}
+						return true;
+					}, IntPtr.Zero);
+					return grid != IntPtr.Zero && PostMessage(grid, 0x100, (IntPtr)key, (IntPtr)1) && PostMessage(grid, 0x101, (IntPtr)key, (IntPtr)1);
+				}
+			}
+'@
+			[Grid]::Press(${excelPid}, ${code}); Start-Sleep -Milliseconds 700`);
+		const before = await getLiveStatus(workbook, extensionPath);
+		assert.match(key(0x71), /True/, 'F2 must reach the grid');
+		try {
+			assert.strictEqual((await getLiveStatus(workbook, extensionPath)).reason, 'excel-busy');
+			const write = await writeLive(workbook, [{ name: 'StudentResults', formula: '1' }], extensionPath);
+			assert.deepStrictEqual([write.ok, write.reason], [false, 'excel-busy']);
+		} finally {
+			key(0x1B);
+		}
+		assert.deepStrictEqual(await getLiveStatus(workbook, extensionPath), before);
 	});
 
 	/*

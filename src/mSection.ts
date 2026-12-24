@@ -95,9 +95,12 @@ export interface SectionProblem {
  * Sticky, because it is tried at one position rather than searched for. M allows any Unicode letter
  * in an unquoted name, so `shared Umsätze =` is ordinary and an ASCII-only pattern cannot see it.
  */
-const IDENTIFIER = String.raw`[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Cf}.]*`;
+const IN_NAME = String.raw`\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Cf}.`;
+const IDENTIFIER = String.raw`[\p{L}\p{Nl}_][${IN_NAME}]*`;
 const NAME = String.raw`(?:#"((?:[^"]|"")*)"|(${IDENTIFIER}))`;
 const BINDING_AT = new RegExp(String.raw`shared\s+${NAME}\s*=`, 'uy');
+/** The bare keyword: not `#shared`, `unshared`, `shared.Foo` or `sharedé`. `\b` only knows ASCII. */
+const SHARED_AT = new RegExp(String.raw`(?<![#${IN_NAME}])shared(?![${IN_NAME}])`, 'uy');
 /** The `section Section1;` line itself. */
 const SECTION_AT = new RegExp(String.raw`section(?:\s+${NAME})?\s*;`, 'uy');
 /** `Name = ...;` with no `shared`: a private member of the section. */
@@ -263,8 +266,7 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 			// level can only be the next query, written in a way the pattern above does not match.
 			if (!open && depth === 0 && c !== '[') {
 				report('broken', i, 'there is text here that is not part of any query');
-			} else if (open && depth === 0 && c === 's' && /^shared\b/.test(document.slice(i, i + 7))
-				&& !/[\p{L}\p{Nd}_.#]/u.test(document[i - 1] ?? '')) {
+			} else if (open && depth === 0 && matchAt(SHARED_AT, i) !== null) {
 				report('broken', i, 'a query starts here but could not be read');
 			}
 

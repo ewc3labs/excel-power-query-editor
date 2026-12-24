@@ -277,6 +277,21 @@ suite('M section documents', () => {
 				'[ Description = "x" ]\nshared A = 1;\n',
 				'shared A = Record.FieldNames(#shared) & [shared];\n',
 				'shared A = 1\n\nshared B = 2;\n',
+				'shared A = let sharedé = 1 in sharedé;\n',                      // Codex, PR #12
+				'shared A = shared.Foo + _shared + éshared + shared_1 + unshared;\n',
+				'shared A = let\n    sharedRate = 2,\n    sharedé = 3\nin sharedRate;\n',
+				'[ a = 1, b = "x;y" ] shared A = 1; [ c = 2 ] shared B = 2;\n',
+				'shared A = #!"bad ; shared B = 2" & "x";\n',
+				'shared A = {"a".."z"} & {"b"} meta [d = "e"];\n',
+				'shared A = if "a" = "b" then "c" else "d" as text;\n',
+				'shared A = let a = try "a" otherwise "b", // why\n    B = "c" ?? "d" /* ; */ in B;\n',
+				'shared A = (x as text) as text => "a" & x;\nshared B = A("shared C = 1;");\n',
+				'shared A = "one\nshared Z = 1;\ntwo" // note\n    & "x";\n',
+				'shared A = [#"a b" = 1, c d = 2][#"a b"];\nshared B = A[[c d]]?;\n',
+				'shared A = "";\nshared B = """";\nshared C = "a""b;""";\n',
+				'shared A = "C:\\";\nshared B = 1;\n',
+				'shared A = 1 / 2; // trailing "quote\nshared B = 2; /* "odd */ shared C = 3;\n',
+				'shared A = 1;\r\n\r\nshared B = 2;\r\n',
 			]) { assert.strictEqual(live(doc), undefined, doc); }
 			for (const name of ['simple_StudentResults.m', 'complex_FinalTable.m', 'binary_FinalTable.m']) {
 				assert.strictEqual(explainUnsafeSection(parseSection(fixture(name)), 'live'), undefined, name);
