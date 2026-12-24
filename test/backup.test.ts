@@ -6,7 +6,8 @@ import { initTestConfig, cleanupTestConfig, testConfigUpdate } from './testUtils
 
 // Backup Tests - Testing backup creation and management functionality
 suite('Backup Tests', () => {
-	const tempDir = path.join(__dirname, 'temp');
+	// Its own folder: Windows cannot recreate one that a watcher from the previous suite still holds.
+	const tempDir = path.join(__dirname, 'temp-backup');
 	const fixturesDir = path.join(__dirname, '..', '..', 'test', 'fixtures');
 
 	suiteSetup(() => {

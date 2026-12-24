@@ -62,6 +62,18 @@ export interface MSection {
 	 * rather than skipped over.
 	 */
 	problem?: SectionProblem;
+	/**
+	 * Queries that appear only inside a string, or inside a comment that opens twice. Usually just
+	 * text. But an unclosed quote looks the same from here, so none of these may be DELETED.
+	 */
+	hidden?: HiddenQuery[];
+}
+
+export interface HiddenQuery {
+	name: string;
+	/** 1-based line where the string or comment around it opens. */
+	line: number;
+	inside: 'string' | 'comment';
 }
 
 export interface SectionProblem {
@@ -89,7 +101,38 @@ const BINDING_AT = new RegExp(String.raw`shared\s+${NAME}\s*=`, 'uy');
 const SECTION_AT = new RegExp(String.raw`section(?:\s+${NAME})?\s*;`, 'uy');
 /** A line inside a string or comment that looks like the start of a query. */
 const HIDDEN_BINDING_AT = new RegExp(String.raw`[ \t]*shared\s+${NAME}\s*=`, 'uy');
+/**
+ * What can follow a closing quote in valid M: nothing, punctuation or an operator, or one of these
+ * keywords. Anything else means the quote did not close the text we thought it did.
+ */
+const AFTER_STRING_AT = /\s*(?:$|[,;)\]}(\[{&=<>+\-*/?.]|(?:in|then|else|and|or|as|is|meta|otherwise|catch)\b)/y;
 const PLAIN_NAME = new RegExp(`^${IDENTIFIER}$`, 'u');
+
+const RUNS_OVER = {
+	string: 'the text that opens here runs over the query below it - a closing quote (") is probably missing',
+	comment: 'the comment that opens here runs over the query below it - a closing */ is probably missing'
+};
+
+const ESCAPES: Record<string, string> = { cr: '\r', lf: '\n', tab: '\t', '#': '#' };
+
+/**
+ * The name Excel knows a query by. Undefined when a `#(...)` escape is not one M defines.
+ *
+ * Inside #"..." a quote is written `""`, and `#(0020)`, `#(cr,lf)` or `#(#)` stand for characters.
+ * Measured in Excel: `#"A#(0020)B"` is listed as `A B`. Taking it literally would delete `A B`.
+ */
+function nameFrom(m: RegExpExecArray): string | undefined {
+	if (m[1] === undefined) { return m[2]; }
+	let ok = true;
+	const name = m[1].replace(/""/g, '"').replace(/#\(([^)]*)\)?/g, (_, list: string) =>
+		list.split(',').map(e => {
+			const code = /^(?:[0-9a-f]{4}|[0-9a-f]{8})$/i.test(e.trim()) ? parseInt(e, 16) : NaN;
+			const char = ESCAPES[e.trim()] ?? (code <= 0x10FFFF ? String.fromCodePoint(code) : undefined);
+			if (char === undefined) { ok = false; }
+			return char ?? '';
+		}).join(''));
+	return ok ? name : undefined;
+}
 
 interface FoundBinding {
 	/** Start of the line the binding sits on, so leading indentation belongs to it. */
@@ -125,7 +168,7 @@ interface FoundBinding {
  * `#"quoted names"` are scanned as strings - they use the same `""` escape - so a `;` or the word
  * `shared` inside one cannot be mistaken for structure either.
  */
-function scanBindings(document: string): { found: FoundBinding[]; problem?: SectionProblem } {
+function scanBindings(document: string): { found: FoundBinding[]; problem?: SectionProblem; hidden: HiddenQuery[] } {
 	const found: FoundBinding[] = [];
 	let state: 'code' | 'string' | 'line' | 'block' = 'code';
 	let lineStart = 0;
@@ -140,7 +183,9 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 	let sawSection = false;
 	let tokenStart = 0;
 	let nestedOpener = false;
-	let hidden = -1;
+	/** Query-like lines inside the string or comment being scanned. */
+	let inside: string[] = [];
+	const hidden: HiddenQuery[] = [];
 
 	let problem: SectionProblem | undefined;
 	const lineOf = (at: number): number => document.slice(0, at).split('\n').length;
@@ -164,7 +209,7 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 			if (/\s/.test(c)) { i++; continue; }
 			if (c === '/' && next === '/') { state = 'line'; i += 2; continue; }
 			if (c === '/' && next === '*') {
-				state = 'block'; tokenStart = i; nestedOpener = false; hidden = -1; i += 2; continue;
+				state = 'block'; tokenStart = i; nestedOpener = false; inside = []; i += 2; continue;
 			}
 
 			// A binding counts at the start of a line, or wherever a new one could begin - after the
@@ -172,13 +217,14 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 			if (onlyBlankSoFar || (!open && depth === 0)) {
 				const m = matchAt(BINDING_AT, i);
 				if (m !== null) {
+					const name = nameFrom(m);
+					if (name === undefined) { report('unrecognized', i, 'this query\'s name has a #(...) escape that could not be read'); }
 					found.push({
 						// A second binding on one line starts where it starts, not at the line.
 						start: onlyBlankSoFar ? lineStart : i,
 						exprStart: i + m[0].length,
 						semi: -1,
-						// `""` is how a literal quote is escaped inside #"..."
-						name: m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2],
+						name: name ?? m[1],
 						quoted: m[1] !== undefined
 					});
 					open = true; depth = 0; onlyBlankSoFar = false;
@@ -207,7 +253,7 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 			}
 
 			if ((c === '#' && next === '"') || c === '"') {
-				state = 'string'; tokenStart = i; hidden = -1; i += c === '#' ? 2 : 1; continue;
+				state = 'string'; tokenStart = i; inside = []; i += c === '#' ? 2 : 1; continue;
 			}
 			if (c === '[' || c === '(' || c === '{') { depth++; }
 			if (c === ']' || c === ')' || c === '}') { depth = Math.max(0, depth - 1); }
@@ -218,17 +264,19 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 		if (c === '\n') {
 			lineStart = i + 1;
 			if (state === 'line') { state = 'code'; onlyBlankSoFar = true; i++; continue; }
-			if (hidden < 0 && matchAt(HIDDEN_BINDING_AT, i + 1) !== null) { hidden = i + 1; }
+			const m = matchAt(HIDDEN_BINDING_AT, i + 1);
+			if (m !== null) { inside.push(nameFrom(m) ?? m[1]); }
 		}
 
 		if (state === 'string' && c === '"') {
 			if (next === '"') { i += 2; continue; }   // escaped quote, still inside
 			state = 'code';
 			// A missing quote pairs up with the next one it meets and can balance again before the end
-			// of the document. What gives it away is a query sitting inside the "string".
-			if (hidden >= 0) {
-				report('broken', tokenStart, 'the text that opens here runs over the query below it - '
-					+ 'a closing quote (") is probably missing');
+			// of the document. A query sitting inside the "string" is the hint, and what follows the
+			// quote is the proof. Without proof it may be real text, so remember the names instead.
+			if (inside.length > 0) {
+				if (matchAt(AFTER_STRING_AT, i + 1) === null) { report('broken', tokenStart, RUNS_OVER.string); }
+				hidden.push(...inside.map(name => ({ name, line: lineOf(tokenStart), inside: 'string' as const })));
 			}
 		} else if (state === 'block') {
 			if (c === '/' && next === '*') { nestedOpener = true; i += 2; continue; }
@@ -236,9 +284,8 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 				state = 'code'; i += 2;
 				// Commenting a query out is ordinary and must keep working. Two openers around it is an
 				// unclosed comment that borrowed a later one's ending.
-				if (hidden >= 0 && nestedOpener) {
-					report('broken', tokenStart, 'the comment that opens here runs over the query below '
-						+ 'it - a closing */ is probably missing');
+				if (nestedOpener) {
+					hidden.push(...inside.map(name => ({ name, line: lineOf(tokenStart), inside: 'comment' as const })));
 				}
 				continue;
 			}
@@ -255,7 +302,7 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 		seen.add(b.name);
 	}
 
-	return { found, problem };
+	return { found, problem, hidden };
 }
 
 /**
@@ -265,9 +312,9 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
  * an empty or unrecognized document - the caller decides whether that is an error.
  */
 export function parseSection(document: string): MSection {
-	const { found, problem } = scanBindings(document);
+	const { found, problem, hidden } = scanBindings(document);
 	if (found.length === 0) {
-		return { header: document, queries: [], problem };
+		return { header: document, queries: [], problem, hidden };
 	}
 
 	const queries: MQuery[] = [];
@@ -290,7 +337,7 @@ export function parseSection(document: string): MSection {
 		});
 	}
 
-	return { header: document.slice(0, found[0].start), queries, problem };
+	return { header: document.slice(0, found[0].start), queries, problem, hidden };
 }
 
 /**
@@ -302,16 +349,24 @@ export function parseSection(document: string): MSection {
  * `unrecognized` is refused only for a live write. That one acts on the queries we PARSED, so one we
  * missed gets deleted. The on-disk writer stores the document's text as it is, so a gap in our
  * understanding costs nothing there - and refusing would break files that sync fine today.
+ *
+ * `removing` is what the sync would delete. A query that is still in the file, but swallowed by a
+ * string, is far likelier to be behind a missing quote than to be unwanted.
  */
 export function explainUnsafeSection(
 	section: MSection,
 	target: 'live' | 'file',
 	/** Lines stripped from the top of the user's file, so the number matches their editor. */
-	linesAbove = 0
+	linesAbove = 0,
+	removing: string[] = []
 ): string | undefined {
 	const p = section.problem;
 	if (p !== undefined && (p.kind === 'broken' || target === 'live')) {
 		return `line ${p.line + linesAbove}: ${p.message}`;
+	}
+	const swallowed = section.hidden?.find(h => removing.includes(h.name));
+	if (swallowed !== undefined) {
+		return `line ${swallowed.line + linesAbove}: ${RUNS_OVER[swallowed.inside]} ("${swallowed.name}" would be deleted)`;
 	}
 	if (section.queries.length === 0) {
 		return 'it contains no queries, and syncing it would remove every query from the workbook';
@@ -322,7 +377,7 @@ export function explainUnsafeSection(
 /** Quote a name back the way M requires it. */
 export function formatName(name: string, quoted: boolean): string {
 	const needsQuoting = quoted || !PLAIN_NAME.test(name);
-	return needsQuoting ? `#"${name.replace(/"/g, '""')}"` : name;
+	return needsQuoting ? `#"${name.replace(/#\(/g, '#(#)(').replace(/"/g, '""')}"` : name;
 }
 
 /**

@@ -964,8 +964,8 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 		// on every save would otherwise push real backups out of the retention limit.
 		const section = parseSection(cleanMCode);
 		const headerLines = mContent.slice(0, mContent.indexOf(cleanMCode)).split('\n').length - 1;
-		const refuseUnsafe = (target: 'live' | 'file'): boolean => {
-			const unsafe = explainUnsafeSection(section, target, headerLines);
+		const refuseUnsafe = (target: 'live' | 'file', removing: string[] = []): boolean => {
+			const unsafe = explainUnsafeSection(section, target, headerLines, removing);
 			if (unsafe === undefined) { return false; }
 			const message = `Not synced - ${path.basename(mFile)}, ${unsafe}. The workbook was not changed.`;
 			log(message, 'syncToExcel', 'error');
@@ -986,7 +986,9 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 			}
 		}
 		if (liveStatus?.available && liveStatus.open) {
-			if (refuseUnsafe('live')) { return { status: 'aborted' }; }
+			if (refuseUnsafe('live', diffQueries(section, liveStatus.queries).missingFromDocument)) {
+				return { status: 'aborted' };
+			}
 			// Asked again here because the check above only runs when the file looked LOCKED. With
 			// watch.checkExcelWriteable off it always looks writable, and that skipped this entirely.
 			if (refuseUnsavedWorkbook(excelFile, liveStatus, config)) { return { status: 'aborted' }; }
@@ -1245,7 +1247,9 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 						? undefined
 						: 'queries were added or removed, and this workbook\'s query list could not be read')
 					// "Missing" may only mean we could not read it, and delisting it would hide it in Excel.
-					: (plan.removed.length > 0 ? explainUnsafeSection(section, 'live', headerLines) : undefined);
+					: (plan.removed.length > 0
+						? explainUnsafeSection(section, 'live', headerLines, plan.removed)
+						: undefined);
 				if (refuse !== undefined) {
 					const message = `Not synced - ${path.basename(mFile)}, ${refuse}. The workbook was not changed.`;
 					log(message, 'syncToExcel', 'error');

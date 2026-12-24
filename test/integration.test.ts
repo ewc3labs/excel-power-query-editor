@@ -9,7 +9,8 @@ suite('Integration Tests', () => {
 	// Reference fixtures from test directory
 	const fixturesDir = path.join(__dirname, '..', '..', 'test', 'fixtures');
 	const expectedDir = path.join(fixturesDir, 'expected');
-	const tempDir = path.join(__dirname, 'temp');
+	// Its own folder: Windows cannot recreate one that a watcher from the previous suite still holds.
+	const tempDir = path.join(__dirname, 'temp-integration');
 
 	suiteSetup(() => {
 		// Initialize test configuration system

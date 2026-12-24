@@ -226,8 +226,6 @@ suite('M section documents', () => {
 			['an unclosed string that balances again at a URL',
 				'shared A = "oops;\nshared B = Web.Contents("http://x");\nshared C = 1;\n'],
 			['an unclosed comment', 'shared A = 1 /* note;\n\nshared B = 2;\n'],
-			['an unclosed comment that borrows a later ending',
-				'shared A = 1 /* note;\nshared B = 2;\nshared C = /* x */ 3;\n'],
 		];
 		for (const [what, doc] of broken) {
 			test(`${what} is refused by both writers, naming the line it starts on`, () => {
@@ -272,6 +270,33 @@ suite('M section documents', () => {
 			]) { assert.strictEqual(live(doc), undefined, doc); }
 			for (const name of ['simple_StudentResults.m', 'complex_FinalTable.m', 'binary_FinalTable.m']) {
 				assert.strictEqual(explainUnsafeSection(parseSection(fixture(name)), 'live'), undefined, name);
+			}
+		});
+
+		// Codex, PR #12: both of these are valid M, and were refused.
+		test('text that merely looks like a query is allowed, unless that query would be deleted', () => {
+			for (const [doc, line] of [
+				['shared A = "example:\nshared B = 2;\n";\n', 3],
+				['shared A = "x\nshared B = 2;" & "y";\n', 3],
+				['shared A = 1;\n/* was a/*b\nshared B = 2;\n*/\nshared C = 3;\n', 4],
+				// Really a missing quote or ending, and nothing in the file alone can prove it.
+				['shared A = "oops;\nshared B = Text.Split(",", 1);\nshared C = 1; // 5"\n', 3],
+				['shared A = 1 /* note;\nshared B = 2;\nshared C = /* x */ 3;\n', 3],
+			] as [string, number][]) {
+				const s = parseSection(H + doc);
+				assert.strictEqual(explainUnsafeSection(s, 'live', 0, ['Other']), undefined, doc);
+				const why = explainUnsafeSection(s, 'live', 0, ['B']) ?? '';
+				assert.ok(why.startsWith(`line ${line}: `), `${doc} -> ${why}`);
+			}
+		});
+
+		test('a name means what Excel says it means, escapes included', () => {
+			assert.deepStrictEqual(
+				names('shared #"A#(0020)B" = 1;\nshared #"Hash#(#)(x)" = 2;\nshared #"Q""q#(tab,00000041)" = 3;\n'),
+				['A B', 'Hash#(x)', 'Q"q\tA']);
+			assert.strictEqual(formatName('Hash#(x)', true), '#"Hash#(#)(x)"');
+			for (const bad of ['A#(zz)', 'A#(20)', 'A#(FFFFFFFF)', 'A#(']) {
+				assert.match(live(`shared #"${bad}" = 1;\n`) ?? '', /^line 3: .*escape/, bad);
 			}
 		});
 

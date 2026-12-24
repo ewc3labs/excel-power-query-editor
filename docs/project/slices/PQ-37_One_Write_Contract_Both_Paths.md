@@ -136,7 +136,11 @@ closed workbook.
 - **Unrecognized text** is refused by live sync only. The on-disk writer stores the text as it is,
   so a gap in our understanding costs nothing there, and refusing would break files that work today.
 - An unclosed quote can pair with a later one and look balanced by the end of the file. A query
-  found *inside* a string gives it away.
+  found *inside* a string is only a hint, because a string may legitimately contain that text. It is
+  refused when what follows the closing quote cannot be valid M, or when the sync would delete that
+  query.
+- **Names are decoded the way Excel does it.** `#"A#(0020)B"` is the query `A B`. Read literally, it
+  would delete `A B` and add a misnamed copy. (Both points: Codex review of PR #12.)
 - **Nothing is deleted if any write failed.** A rename is a delete plus an add.
 - **The unsaved-changes check runs whenever the live path is used.** It used to run only when the
   file looked locked, which `watch.checkExcelWriteable: false` turns off.
