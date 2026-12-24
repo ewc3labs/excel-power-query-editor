@@ -6,7 +6,8 @@ import { initTestConfig, cleanupTestConfig, testConfigUpdate } from './testUtils
 
 // Utils Tests - Testing utility functions and helper behaviors
 suite('Utils Tests', () => {
-	const tempDir = path.join(__dirname, 'temp');
+	// Its own folder: Windows cannot recreate one that a watcher from the previous suite still holds.
+	const tempDir = path.join(__dirname, 'temp-utils');
 
 	suiteSetup(() => {
 		// Initialize test configuration system

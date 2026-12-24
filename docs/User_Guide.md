@@ -114,7 +114,8 @@ my-data-analysis.xlsx  ← Right-click here
 Everything above assumes the usual constraint: Excel holds an open workbook with an exclusive write
 lock, so syncing means closing the workbook first, syncing, and reopening it.
 
-**Live sync removes that step.** Turn it on:
+**Live sync removes that step**, and it is the single biggest change in the extension. It is **off
+by default** — one setting turns it on:
 
 ```jsonc
 "excel-power-query-editor.sync.liveWhenOpen": true
@@ -127,9 +128,35 @@ ready.
 
 There is no mode to remember being in and nothing else to configure.
 
-Windows and Excel only, and currently beta — Excel varies wildly in the wild. The full picture,
-including what has not been tried and how to read the log when it declines, is in [Live
-Sync](Live_Sync.md).
+### The `.m` file is the queries in the workbook
+
+Sync makes the workbook match your file. Queries are updated, new ones are created, and **a query in
+the workbook that your `.m` file does not contain is deleted.**
+
+This is true whether the workbook is open or closed - the two paths agree, which they did not before
+0.7.4. If you add a query by hand in Excel's interface, **re-extract before you sync**, or the next
+sync removes it.
+
+Every removal is named in the log and in the completion message, and a backup is taken before every
+sync. [Live Sync][live-sync] has the full account, including what happens to an empty `.m` file and
+to a query Excel refuses to delete.
+
+### The one rule: a query belongs to one editor at a time
+
+**Edit a given query in VS Code or in Excel's Power Query editor, never both at once.**
+
+Open a query in Excel's Power Query editor and Excel takes its own copy of the M into that editor
+session. A live sync writes to the workbook, which the open editor is no longer looking at — so your
+change does not appear there, **nothing reports a problem**, and if you then press *Close & Load*,
+Excel writes its copy back over yours. The result is not a corrupted file; it is an edit quietly
+discarded.
+
+**Close Excel's Power Query editor before syncing.** Having the workbook open is fine. Having the
+Power Query *ribbon* or the queries pane open is fine. Only an open editor on the query you are
+syncing holds a competing copy.
+
+Windows and Excel only. The full picture — what has been measured, what has not been tried, and how
+to read the log when it declines — is in [Live Sync](Live_Sync.md).
 
 ## 🛠️ Advanced Features & Configuration
 
@@ -378,3 +405,5 @@ ms-python.python                    # For data analysis workflows
 ---
 
 **Excel Power Query Editor v0.5.0** - Professional-grade Power Query development in VS Code
+
+[live-sync]: Live_Sync.md#the-file-is-authoritative

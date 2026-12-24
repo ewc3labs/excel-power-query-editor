@@ -196,7 +196,7 @@ setup above is what everyone actually does, so that is what is documented.
 
 ### Test Architecture
 
-The suite has <!--ewc3:tests-->160<!--/ewc3:tests--> tests, organized by area:
+The suite has <!--ewc3:tests-->208<!--/ewc3:tests--> tests, organized by area:
 
 - **Commands** - extension command functionality
 - **Integration** - end-to-end Excel workflows against real workbooks
@@ -422,7 +422,7 @@ npm run bump-version
 # - fix: → patch version bump (0.5.0 → 0.5.1) 
 # - BREAKING: → major version bump (0.5.0 → 1.0.0)
 
-# Manual override (updates package.json only, no git operations)
+# Manual override (updates package.json and package-lock.json, no git operations)
 npm run bump-version 0.8.0
 ```
 
@@ -430,8 +430,9 @@ npm run bump-version 0.8.0
 
 - **`npm version`** - bumps, commits, AND TAGS. Pushing that tag now fires the release pipeline, so
   this is no longer a quiet local operation.
-- **`npm run bump-version`** - sets the version in `package.json` and does nothing else. Use this
-  when you want the number changed without git touching anything.
+- **`npm run bump-version`** - sets the version in `package.json` and `package-lock.json`, and does
+  nothing else. Commit both. Use this when you want the number changed without git touching
+  anything.
 - **GitHub Actions** does not bump versions. The tag is the source of truth for what is released.
 
 **Manual Version Control (Native NPM):**
@@ -513,8 +514,8 @@ conventions are in [Overview](Overview.md).
 
 - **Operating Systems**: Ubuntu, Windows, macOS
 - **Node.js Versions**: 22, 24
-- **Quality Gates**: ESLint, TypeScript, <!--ewc3:tests-->160<!--/ewc3:tests--> tests
-  (<!--ewc3:testsNeedingExcel-->5<!--/ewc3:testsNeedingExcel--> need Excel), documentation checks
+- **Quality Gates**: ESLint, TypeScript, <!--ewc3:tests-->208<!--/ewc3:tests--> tests
+  (<!--ewc3:testsNeedingExcel-->14<!--/ewc3:testsNeedingExcel--> need Excel), documentation checks
 - **Artifact Management**: VSIX packaging with 30-day retention
 
 ### 🔄 Continuous Integration Pipeline

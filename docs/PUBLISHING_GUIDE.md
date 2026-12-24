@@ -289,12 +289,12 @@ somebody a VSIX, and 5,450 installs with auto-update are not the audience for a 
 
 ```bash
 npm version patch     # or minor / major - commits and tags
-npm run bump-version  # EWC3 script: sets the version in package.json only
+npm run bump-version  # EWC3 script: sets it in package.json and package-lock.json
 ```
 
 **The minor version now carries meaning.** Even is the stable channel, odd is pre-release. The
-repository is on `0.7.0`, which is a **pre-release**; `npm version minor` gives `0.8.0`, the next
-stable. A patch on the pre-release line is `0.7.1`, still pre-release.
+repository is on the `0.7.x` line, which is **pre-release**, and a patch stays on it.
+`npm version minor` gives `0.8.0`, the next stable.
 
 **Be careful with `npm version`.** It creates a git tag, and pushing that tag now **fires the
 release pipeline**. That was harmless when the pipeline was broken; it is not harmless now. If you

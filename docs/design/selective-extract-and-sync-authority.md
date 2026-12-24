@@ -1,6 +1,19 @@
 # Selective extract, and who is authoritative
 
-**Status:** design. Slices `PQ-22` … `PQ-25`. Nothing here is built.
+**Status:** 🟥 **superseded 2026-11-17 by [`PQ-37`][pq-37].** Nothing here was built, and nothing
+here will be.
+
+> **The decision went the other way.** Rather than a `// Queries:` manifest letting partial and
+> complete documents coexist, **both write paths now do full replace** - the `.m` file is the queries
+> in the workbook, and a query only in the workbook is deleted on either path. `PQ-22`-`PQ-27` are
+> retired.
+>
+> **This document is kept because the analysis below is still correct and still worth reading.** The
+> asymmetry it identifies is real, it was genuinely nobody's decision, and the arguments about
+> deletion authority are what made the full-replace call defensible. What it gets wrong is the
+> premise that live sync's "report, never delete" is the behavior to preserve: file sync has deleted
+> since `0.5.1` across 5,527 installs with no report of lost work, so the cautious-looking path is
+> the unproven one. See [`PQ-37`][pq-37] for the reasoning that replaced this.
 
 ## The asymmetry we already shipped
 
@@ -203,3 +216,5 @@ anybody who wants it.
 - `PQ-27` — error, do not guess, when manifest and document disagree
 
 Nothing here changes what `ALL` does. If a slice starts to, it is the slice that is wrong.
+
+[pq-37]: ../project/slices/PQ-37_One_Write_Contract_Both_Paths.md

@@ -212,7 +212,10 @@ jobs:
           # `npm install -g @vscode/vsce` threw away the determinism `npm ci` had just established -
           # and it did so in the step that builds the artifact users install, while the publish step
           # was being scrupulously pinned. `npm exec` uses the copy npm ci placed in node_modules.
-          npm exec -- vsce package $FLAG --out "excel-power-query-editor-${{ steps.meta.outputs.base }}.vsix"
+          #
+          # package-vsix.js calls that copy, pins the README's links to this tag, and fails the build if
+          # any of them would be dead.
+          node scripts/package-vsix.js $FLAG --ref "${{ steps.meta.outputs.tag }}" --out "excel-power-query-editor-${{ steps.meta.outputs.base }}.vsix"
 
       - name: Check the package contains what it must
         run: |

@@ -95,10 +95,25 @@ function Invoke-WithRetry {
                 if ($ex -is [System.Runtime.InteropServices.COMException]) { $hr = $ex.HResult }
                 $ex = $ex.InnerException
             }
-            $busy = $hr -ne $null -and ($script:BusyHResults -contains ([uint32]$hr))
+            # Both sides are Int32. Casting to uint32 threw on every negative HRESULT, which is all of
+            # them, so until 0.7.4 this retry never once ran.
+            $busy = $hr -ne $null -and ($script:BusyHResults -contains $hr)
             if (-not $busy -or $__retryAttempt -eq $Attempts) { throw }
             Start-Sleep -Milliseconds (150 * $__retryAttempt)   # 150, 300, 450, 600 - Excel dialogs are brief
         }
+    }
+}
+
+# POWERSHELL HIDES "BUSY". `$book.Queries` on an Excel that rejects the call is $null, not an error, so
+# nothing retried and an open workbook looked like one with no queries and unsaved changes. Measured
+# with a cell in edit mode. InvokeMember is the same read with the error left in.
+function Assert-Answering($book) {
+    try {
+        $null = Invoke-WithRetry {
+            [System.__ComObject].InvokeMember('Name', [Reflection.BindingFlags]::GetProperty, $null, $book, $null)
+        }
+    } catch {
+        Fail 'excel-busy' $_.Exception.Message
     }
 }
 
@@ -131,6 +146,21 @@ try {
 # There is no API that maps one to the other, so match on what the two forms genuinely share: the
 # trailing path segments. Score each candidate by how many segments agree from the right, require
 # the filename itself to agree, and refuse a tie rather than guess at somebody's workbook.
+function Get-SyncRootUrl {
+    # PQ-38, reported by @RalfH100 in issue #11. A personal OneDrive records its UrlNamespace as just
+    # https://d.docs.live.net, while Excel registers the workbook under https://d.docs.live.net/<CID>/...
+    # so no workbook in a personal OneDrive could ever match.
+    #
+    # DECIDE BY HOST, NOT BY LibraryType. OneDrive for Business ALSO records LibraryType 'personal' and
+    # a CID (a GUID) on its Business1 entry, and its UrlNamespace is already complete. Appending there
+    # breaks every business OneDrive. Measured 2026-12-23 on a machine with both.
+    param([Parameter(Mandatory)][string] $UrlNamespace, [string] $Cid)
+
+    $url = $UrlNamespace.TrimEnd('/')
+    if ($Cid -and $url -match '^https?://d\.docs\.live\.net$') { return "$url/$Cid" }
+    return $url
+}
+
 function Get-OneDriveSyncRoots {
     # OneDrive records every sync root as MountPoint (local) + UrlNamespace (cloud). That IS the
     # mapping, maintained by the sync client itself, so there is no need to guess at one.
@@ -143,7 +173,7 @@ function Get-OneDriveSyncRoots {
         if ($p.MountPoint -and $p.UrlNamespace) {
             $roots += [pscustomobject]@{
                 Mount = $p.MountPoint.TrimEnd('\')
-                Url   = $p.UrlNamespace.TrimEnd('/')
+                Url   = Get-SyncRootUrl -UrlNamespace $p.UrlNamespace -Cid $p.CID
             }
         }
     }
@@ -153,10 +183,12 @@ function Get-OneDriveSyncRoots {
 
 function ConvertTo-CloudUrl {
     # The local path of a synced workbook, expressed as the URL Excel registers it under.
-    param([Parameter(Mandatory)][string] $LocalPath)
+    param([Parameter(Mandatory)][string] $LocalPath, $Roots = (Get-OneDriveSyncRoots))
 
-    foreach ($r in Get-OneDriveSyncRoots) {
-        if ($LocalPath.StartsWith($r.Mount, [StringComparison]::OrdinalIgnoreCase)) {
+    foreach ($r in $Roots) {
+        # The separator is part of the test: "D:\OneDrive" is a prefix of "D:\OneDrive - Contoso" and is
+        # not its parent folder.
+        if ($LocalPath.StartsWith($r.Mount + '\', [StringComparison]::OrdinalIgnoreCase)) {
             $rest = $LocalPath.Substring($r.Mount.Length).TrimStart('\')
             return ($r.Url + '/' + ($rest -replace '\\', '/'))
         }
@@ -292,6 +324,8 @@ if ($null -eq $book) {
     }
 }
 
+Assert-Answering $book
+
 # A ROT entry under a workbook path should be a Workbook, but a hostile or unexpected registration
 # should not turn into a confusing COM error three lines later.
 try {
@@ -305,6 +339,7 @@ if ($Action -eq 'status') {
     try {
         $names = @()
         $count = Invoke-WithRetry { $book.Queries.Count }
+        if ($null -eq $count) { Fail 'excel-busy' 'Excel stopped answering.' }
         for ($i = 1; $i -le $count; $i++) {
             $names += (Invoke-WithRetry { $book.Queries.Item($i).Name })
         }
@@ -363,6 +398,7 @@ try {
 $existing = @{}
 try {
     $count = Invoke-WithRetry { $book.Queries.Count }
+    if ($null -eq $count) { Fail 'excel-busy' 'Excel stopped answering.' }
     for ($i = 1; $i -le $count; $i++) {
         $q = Invoke-WithRetry { $book.Queries.Item($i) }
         $existing[$q.Name] = $q
@@ -371,7 +407,7 @@ try {
     Fail 'queries-unavailable' $_.Exception.Message
 }
 
-$updated = @(); $added = @(); $skipped = @(); $failures = @()
+$updated = @(); $added = @(); $skipped = @(); $failures = @(); $removed = @()
 
 foreach ($item in $payload) {
     if (-not $item.name) { continue }
@@ -404,6 +440,55 @@ foreach ($item in $payload) {
     }
 }
 
+# PQ-37: full replace. The .m file IS the queries in the workbook, so a query here that the file
+# does not contain is deleted - the same outcome the closed-file path has produced since 0.5.1 by
+# rewriting the whole DataMashup part. Before PQ-37 this path reported extras and left them, which
+# made the result depend on whether Excel happened to have the workbook open. Nobody chose that.
+#
+# Deleting LAST is deliberate: an edit that succeeded stays applied even if a delete then fails.
+$wanted = @{}
+foreach ($item in $payload) {
+    if ($item.name -is [string] -and $item.name) { $wanted[$item.name] = $true }
+}
+
+# A payload with nothing in it would otherwise empty the workbook. That is never what a user means:
+# it is an .m file that failed to parse, got truncated, or was never a section document. Refuse, and
+# say so, rather than deleting every query because a file came back blank.
+# psbase, because a hashtable's own ENTRIES win over its properties: with a query named `Keys` in the
+# workbook, $existing.Keys is that query.
+if ($wanted.psbase.Count -eq 0) {
+    if ($existing.psbase.Count -gt 0) {
+        $failures += @{
+            name    = '(all queries)'
+            message = "Refusing to delete all $($existing.psbase.Count) queries: the payload contained no queries at all. " +
+                      'This is an empty or unparseable .m file, not a request to empty the workbook.'
+        }
+    }
+} elseif ($failures.Count -gt 0) {
+    # A RENAME IS A DELETE PLUS AN ADD. If the add just failed, deleting the old name would lose the
+    # query altogether. Leave everything in place; the next clean sync removes what should go.
+    $keep = @($existing.psbase.Keys | Where-Object { -not $wanted.ContainsKey($_) })
+    if ($keep.Count -gt 0) {
+        $failures += @{
+            name    = '(removals)'
+            message = "Nothing was removed because another query failed first. Still in the workbook: $($keep -join ', ')"
+        }
+    }
+} else {
+    foreach ($name in @($existing.psbase.Keys)) {
+        if ($wanted.ContainsKey($name)) { continue }
+        try {
+            Invoke-WithRetry { $existing[$name].Delete() }
+            $removed += $name
+        } catch {
+            # A query loaded to a table or the data model may refuse. That leaves the workbook
+            # disagreeing with the file, which is the contract this slice exists to hold, so it is a
+            # failure and not a note.
+            $failures += @{ name = $name; message = "Could not delete: $($_.Exception.Message)" }
+        }
+    }
+}
+
 Respond @{
     ok         = ($failures.Count -eq 0)
     open       = $true
@@ -412,6 +497,7 @@ Respond @{
     updated   = $updated
     added     = $added
     unchanged = $skipped
+    removed   = $removed
     failures  = $failures
     dirty     = (-not [bool](Invoke-WithRetry { $book.Saved }))
     autoSaveOn = $(try { [bool](Invoke-WithRetry { $book.AutoSaveOn }) } catch { $null })

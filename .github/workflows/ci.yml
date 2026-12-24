@@ -140,4 +140,6 @@ jobs:
             echo "**Total: $(node -p "require('./test-counts.json').total") tests.**" >> $GITHUB_STEP_SUMMARY
           else
             echo "❌ **Tests failed.** Please check the test results above." >> $GITHUB_STEP_SUMMARY
+            # Saying "failed" and exiting 0 showed a green check over a red matrix.
+            exit 1
           fi

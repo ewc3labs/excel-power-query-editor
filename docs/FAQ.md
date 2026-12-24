@@ -21,8 +21,18 @@ removes that too.
 
 No. Queries whose M is unchanged are left exactly as they are.
 
-Under live sync, a query that exists in the workbook but not in your `.m` file is **reported and
-never deleted**. The extension will not remove something you did not ask it to remove.
+A query that exists in the workbook but **not** in your `.m` file is a different question, and the
+answer changed in 0.7.4: it is **deleted**, on both write paths. The `.m` file is the queries in the
+workbook.
+
+That is not as alarming as it sounds — it is what syncing has always done to a **closed** workbook,
+since 0.5.1. Before 0.7.4, live sync alone left such queries in place, so the same command gave
+opposite results depending on whether Excel happened to have the file open. Nobody chose that, and
+it is now one behavior.
+
+**What it means in practice:** if you add a query by hand in Excel, re-extract before you sync, or
+the next sync removes it. Every removal is named in the log and in the completion message, and a
+backup is taken before every sync.
 
 ### Where did my setting go?
 

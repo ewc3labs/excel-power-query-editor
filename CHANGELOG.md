@@ -11,6 +11,57 @@ All notable changes to the "excel-power-query-editor" extension will be document
 ---
 
 
+## [0.7.4] - 2026-12-24
+
+### Changed
+
+- **BREAKING if you used a 0.7.x pre-release: live sync now deletes queries your `.m` file does not
+  contain (`PQ-37`).** The `.m` file is the queries in the workbook, whether Excel has it open or
+  not. Syncing to a closed workbook has always worked this way; live sync used to leave such queries
+  alone, so the same command gave different results depending on whether the file was open.
+
+  **If you add a query by hand in Excel, re-extract before you sync.** Every removal is named in the
+  log and in the message you see. If the query was loaded to a sheet, its table stays behind
+  with the last data it held; delete that in Excel too.
+
+### Fixed
+
+- **Adding or removing a query while the workbook is closed now works (`PQ-40`).** After a removal,
+  Excel showed every query in the workbook with a blank name and formula; after an addition, the new
+  query did not appear. The M code in the file was correct, but the workbook's own list of queries was
+  never updated. **If you have a workbook like this, sync it again to repair it.** The message now
+  names removed queries on this path too.
+- **Live sync finds workbooks in a personal OneDrive (`PQ-38`, [#11][issue-11]).** Excel registers
+  them under an address that includes your account ID, and we looked them up without it. Thanks to
+  [@RalfH100][ralfh100], whose report included the cause.
+- **A damaged `.m` file can no longer empty a workbook (`PQ-37`).** A file with no queries, or with an
+  unclosed quote or comment, is refused with the line number, open workbook or closed. So is stray text
+  or a duplicate name, which left every query in a closed workbook blank. Live sync deletes nothing if
+  any query failed to write.
+- **Live sync says so when Excel is busy.** While you were typing in a cell or had a dialog open, it
+  could report unsaved changes that were not there. It now retries, then asks you to finish and sync
+  again.
+- **A sync that is refused no longer takes a backup.** Under watch, each one could push a good backup
+  out of the retention limit.
+- **Live sync reads query names with letters such as `ä` or `é` when they are not quoted.** It used
+  to skip those queries.
+- **Unsaved changes in Excel are protected even with `watch.checkExcelWriteable` turned off.** That
+  setting used to skip the check.
+- **The Power Query error on every VS Code reload (`FIX-2`).** Versions before 0.7.0 added an
+  `excel-pq-symbols` folder to `powerquery.client.additionalSymbolsDirectories`. If you deleted that
+  folder, Power Query reported it missing on every reload. The notice now offers **Remove the
+  Setting**, which cleans every settings file that names it and keeps your other entries.
+- **README links on the extension's Details page keep working (`PQ-39`, [#10][issue-10]).** They now
+  point at the version you installed, so renaming a document later cannot break them. Thanks to
+  [@icaptnbob][icaptnbob].
+
+[icaptnbob]: https://github.com/icaptnbob
+[issue-10]: https://github.com/ewc3labs/excel-power-query-editor/issues/10
+[issue-11]: https://github.com/ewc3labs/excel-power-query-editor/issues/11
+[ralfh100]: https://github.com/RalfH100
+
+---
+
 ## [0.7.3] - 2026-09-20
 
 ### Fixed

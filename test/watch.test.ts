@@ -6,7 +6,8 @@ import { initTestConfig, cleanupTestConfig, testConfigUpdate } from './testUtils
 
 // Watch Tests - Testing file watching configuration and command registration
 suite('Watch Tests', () => {
-	const tempDir = path.join(__dirname, 'temp');
+	// Its own folder: Windows cannot recreate one that a watcher from the previous suite still holds.
+	const tempDir = path.join(__dirname, 'temp-watch');
 	const fixturesDir = path.join(__dirname, '..', '..', 'test', 'fixtures');
 
 	suiteSetup(() => {

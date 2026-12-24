@@ -228,6 +228,46 @@ export interface LegacyLeftovers {
 	readonly folders: ReadonlyArray<string>;
 	/** True when `additionalSymbolsDirectories` still names one of our folders. */
 	readonly settingStillPoints: boolean;
+	/**
+	 * Configured paths that name our old folder where the folder is NOT THERE.
+	 *
+	 * This is the state that produces a visible error, and we produce it ourselves: the notice
+	 * reveals the folder, the user deletes it, and the setting entry nobody removed becomes an
+	 * `EntryNotFound` the Power Query extension reports on every single window reload. Forever,
+	 * because nothing ever takes it out.
+	 *
+	 * It is also the one case where cleanup cannot cost anything - the directory is already gone, so
+	 * removing a dead path from a list loses nothing.
+	 */
+	readonly deadSettingPaths: ReadonlyArray<string>;
+}
+
+/** What `removeLegacySymbolDirectories` actually managed to change. */
+export interface LegacySettingCleanup {
+	/** The configured paths taken out, across every scope. */
+	readonly removed: ReadonlyArray<string>;
+	/** Which scopes were edited - `user`, `workspace`, `folder:<name>`. */
+	readonly scopes: ReadonlyArray<string>;
+	readonly failures: ReadonlyArray<{ scope: string; message: string }>;
+}
+
+const SYMBOLS_DIRS_KEY = 'additionalSymbolsDirectories';
+
+/**
+ * Does this configured path name the folder the file-based version wrote?
+ *
+ * `path.win32.basename` treats BOTH separators as separators and strips trailing ones, on every
+ * host - so this behaves identically on a dev machine and on the Linux CI runners.
+ *
+ * The previous version stripped only forward slashes, with `replace(/[\/]+$/, '')`. A Windows path
+ * ending `...\excel-pq-symbols\` - which is a shape VS Code writes - therefore did not match at
+ * all, so the leftover went unnoticed in exactly the configuration where it does harm.
+ */
+export function namesLegacySymbolsDir(configured: unknown): boolean {
+	if (typeof configured !== 'string') { return false; }
+	const trimmed = configured.trim();
+	if (!trimmed) { return false; }
+	return path.win32.basename(trimmed).toLowerCase() === LEGACY_DIR_NAME;
 }
 
 /** Both places the old version could have written, matching its own path logic exactly. */
@@ -259,16 +299,103 @@ export function findLegacyLeftovers(): LegacyLeftovers {
 		}
 	});
 
-	let settingStillPoints = false;
-	try {
-		const configured = vscode.workspace
-			.getConfiguration('powerquery.client')
-			.get<string[]>('additionalSymbolsDirectories') ?? [];
-		settingStillPoints = configured.some(d =>
-			typeof d === 'string' && d.replace(/[\/]+$/, '').endsWith(LEGACY_DIR_NAME));
-	} catch {
-		// The Power Query extension may not be installed, so the section may not exist.
+	// Every scope, not the merged value: `get()` returns only the winning file's list and would hide a
+	// dead entry sitting in another folder's settings.
+	const ours = [...new Set(settingScopes().flatMap(scope =>
+		Array.isArray(scope.value) ? scope.value.filter(namesLegacySymbolsDir) as string[] : []))];
+
+	// Separating these two is the whole point. A path that still exists means a stale copy is being
+	// loaded - untidy. A path that does NOT exist means the Power Query extension is erroring on
+	// every reload, and that is the one the user actually sees.
+	const deadSettingPaths = ours.filter(dir => {
+		try {
+			return !fs.existsSync(dir);
+		} catch {
+			// Unreadable is not the same as absent, and guessing here would offer to delete a path
+			// we could not inspect.
+			return false;
+		}
+	});
+
+	return { folders, settingStillPoints: ours.length > 0, deadSettingPaths };
+}
+
+/**
+ * Take our folder out of `powerquery.client.additionalSymbolsDirectories`, in every scope that sets
+ * it, leaving every other entry alone.
+ *
+ * WHY EVERY SCOPE, AND NOT THE MERGED VALUE. A multi-root workspace has a `settings.json` per
+ * folder plus the `.code-workspace` file, and `get()` returns only the winning one. The machine this
+ * was found on had the same dead entry in THREE files - two folder settings and the workspace file -
+ * so removing the one the merged value showed changed nothing the user could observe, and the error
+ * came back on the next reload looking exactly as if the fix had not worked.
+ *
+ * Writes nothing unless an entry actually matches, and never touches a path that is not ours.
+ */
+export async function removeLegacySymbolDirectories(
+	scopes: () => SettingScope[] = settingScopes
+): Promise<LegacySettingCleanup> {
+	const removed: string[] = [];
+	const changed: string[] = [];
+	const failures: { scope: string; message: string }[] = [];
+
+	for (const scope of scopes()) {
+		if (!Array.isArray(scope.value)) { continue; }
+		const ours = scope.value.filter(namesLegacySymbolsDir) as string[];
+		if (ours.length === 0) { continue; }
+		const keep = scope.value.filter(v => !namesLegacySymbolsDir(v));
+		try {
+			// An emptied list is unset rather than written as `[]`, so the setting returns to the
+			// state it was in before the old version ever appended to it.
+			await scope.update(keep.length > 0 ? keep : undefined);
+			removed.push(...ours);
+			changed.push(scope.label);
+		} catch (e) {
+			failures.push({ scope: scope.label, message: e instanceof Error ? e.message : String(e) });
+		}
 	}
 
-	return { folders, settingStillPoints };
+	return { removed, scopes: changed, failures };
+}
+
+/** One settings file that can hold the list, and how to write it back. */
+export interface SettingScope {
+	readonly label: string;
+	readonly value: unknown;
+	update(value: unknown[] | undefined): Thenable<void>;
+}
+
+/**
+ * The real settings files behind `additionalSymbolsDirectories`.
+ *
+ * Separate from the cleanup so the cleanup can be TESTED. VS Code refuses to write a setting no
+ * installed extension declares, and the test host has no Power Query extension - so tests that went
+ * through the real configuration returned early and passed having checked nothing.
+ */
+function settingScopes(): SettingScope[] {
+	const out: SettingScope[] = [];
+	const add = (
+		config: vscode.WorkspaceConfiguration,
+		target: vscode.ConfigurationTarget,
+		label: string,
+		value: unknown
+	): void => {
+		out.push({ label, value, update: v => config.update(SYMBOLS_DIRS_KEY, v, target) });
+	};
+
+	const root = vscode.workspace.getConfiguration('powerquery.client');
+	const merged = root.inspect<string[]>(SYMBOLS_DIRS_KEY);
+	add(root, vscode.ConfigurationTarget.Global, 'user', merged?.globalValue);
+
+	// With one folder open and no .code-workspace, "workspace" and "folder" are the same file.
+	const multiRoot = vscode.workspace.workspaceFile !== undefined;
+	add(root, vscode.ConfigurationTarget.Workspace, 'workspace', merged?.workspaceValue);
+	if (multiRoot) {
+		for (const folder of vscode.workspace.workspaceFolders ?? []) {
+			const scoped = vscode.workspace.getConfiguration('powerquery.client', folder.uri);
+			add(scoped, vscode.ConfigurationTarget.WorkspaceFolder, `folder:${folder.name}`,
+				scoped.inspect<string[]>(SYMBOLS_DIRS_KEY)?.workspaceFolderValue);
+		}
+	}
+	return out;
 }

@@ -2,8 +2,8 @@
 
 Writing Power Query into a workbook Excel already has open.
 
-**Windows and Excel only. Off by default. Beta** — see [What has not been
-tried](#what-has-not-been-tried).
+**Windows and Excel only. Off by default** — and **edit a query in one place at a time**, see [One
+editor at a time](#one-editor-at-a-time).
 
 ## The problem it removes
 
@@ -46,8 +46,10 @@ Three behaviors worth knowing:
 
 - **Queries you did not touch are left alone.** A query whose M is already identical is not
   rewritten, so the workbook is not marked as modified for no reason.
-- **A query in the workbook that is not in your `.m` file is reported, never deleted.** The log
-  names it. Nothing is removed.
+- **A query in the workbook that is not in your `.m` file is deleted.** The `.m` file is the queries
+  in the workbook — that is the whole contract. The log and the completion message both name every
+  query removed, because a deletion is the one outcome you might not have intended. See [The file is
+  authoritative](#the-file-is-authoritative).
 - **New queries are added.** A `shared` binding with no matching query creates one.
 
 ## What it handles
@@ -59,9 +61,98 @@ Measured rather than assumed:
   and the same split that stops you copying between two open workbooks.
 - **OneDrive and SharePoint.** A synced workbook is registered by Excel under its cloud URL rather
   than the local path you see, and matching accounts for that.
-- **Excel being busy.** Modal dialogs, recalculation and cell-edit mode all cause COM calls to fail.
-  Those are transient and are retried rather than reported as errors.
+- **Excel being busy.** While you are typing in a cell, or a dialog is open, Excel refuses every
+  request. We retry for about a second and a half, then say so and change nothing. Press Enter or
+  Esc, or close the dialog, and sync again.
 - **A workbook that is not open.** Checking never opens anything.
+
+## The file is authoritative
+
+**The `.m` file is the queries in the workbook.** Sync makes the workbook match the file: queries
+are updated, queries the file adds are created, and **a query in the workbook that the file does not
+contain is deleted.**
+
+This is the same on both write paths, open workbook or closed, and that is the point. **Before 0.7.4
+it was not.** Syncing to a closed workbook replaced the whole document and removed such queries - as
+it has since 0.5.1 - while live sync left them alone and wrote a log line. One command, one file,
+opposite outcomes, decided by whether Excel happened to have the workbook open at that moment.
+Nobody chose that; it fell out of two write paths built a year apart.
+
+**Before 0.7.4, removing a query from a closed workbook also left Excel unable to read the rest** -
+every query showed a blank name and formula. The M code was intact. Syncing that workbook again with
+0.7.4 or later repairs it.
+
+### What it means in practice
+
+**Add a query by hand in Excel, and re-extract before you sync.** Otherwise the next sync removes
+it, because your `.m` file does not know it exists. This is the same bargain any extract-and-sync
+tool makes, and it is worth knowing once rather than discovering.
+
+What protects you:
+
+- **Every removal is named** - in the log, and in the completion message, for example
+  `1 updated, 1 REMOVED: OldQuery`. The message lists the first five; the log lists all of them.
+- **A backup is taken before every sync**, and on the live path too. `sync.requireSavedWorkbook` is
+  on by default precisely so that backup is a true snapshot: it refuses to sync a workbook with
+  unsaved changes in Excel, which is what makes the file on disk equal to what Excel is holding at
+  the moment the backup is taken. [Backups](Backups.md) has the detail, and [Save the workbook
+  first](#save-the-workbook-first) explains the refusal.
+- **A file with no queries, or an unclosed quote or comment, is refused.** One missing `"` hides
+  every query below it, and a missing query is a deleted one. The message names the line, and
+  neither an open nor a closed workbook is touched.
+- **So is anything else Excel could not read** - stray text between queries, say, or the same name
+  twice. One of those in a closed workbook leaves every query in it blank.
+- **Live sync also refuses a member without `shared`.** `Helper = 2;` is valid, and works when the
+  workbook is closed, but Excel gives us no way to write one while it is open. It may also be a
+  query that lost its `shared`.
+- **If any query fails to write, nothing is deleted.** Otherwise a rename that went wrong would lose
+  the query altogether.
+- **A query that cannot be deleted is an error.** If Excel refuses to remove one, the workbook
+  disagrees with your file, so it is reported as a failure rather than passed over.
+
+### If the query was loaded to a table
+
+**The table stays behind, holding the data it last loaded.** Deleting a query does not remove the
+worksheet table or the workbook connection that fed it - those are separate things in the file, and
+Excel leaves them. Measured on a real workbook: the workbook opens normally with no repair prompt
+and nothing is corrupted, the cells still hold their last values as static data, and **refreshing
+that table fails** with `The query '<name>' was not found.`
+
+This is not new and not specific to live sync - syncing to a **closed** workbook has left the same
+leftovers since `0.5.1`, because the queries and the tables live in different parts of the file.
+
+**So if you remove a query from your `.m` file and it was loaded to a sheet, delete the table in
+Excel too.**
+
+**Renaming a query counts as removing it.** The new name arrives as a new query, and a table loaded
+from the old one is left behind in the same way.
+
+## One editor at a time
+
+**Edit a given query in VS Code or in Excel's Power Query editor — never both at once.** This is the
+one rule the feature asks you to hold in your head, and it is worth stating plainly because the
+failure is quiet.
+
+When you open a query in Excel's **Power Query editor** (or the Advanced Editor), Excel takes its
+own copy of that M into the editor session. A live sync writes to the workbook's query, but the open
+editor is not looking at the workbook any more — it is looking at its copy. So:
+
+- your synced change **does not appear** in the open editor;
+- **nothing says so.** There is no error, because from the workbook's point of view the write
+  succeeded;
+- whatever the editor holds **wins if you then click Done or Close & Load**, because Excel writes
+  its copy back over yours.
+
+That last point is the one to care about: not a corrupted file, but an edit silently discarded.
+
+**So: close Excel's Power Query editor before you sync.** With it closed, the workbook is the only
+copy and live sync behaves exactly as described above. This is the same rule that already applies to
+a single query in any two editors at once; it is not peculiar to this extension, it is just easy to
+forget when one of the editors is VS Code.
+
+Worth noting what is *not* affected: the Power Query **ribbon tab**, the queries pane, a refresh in
+progress, or having the workbook merely open. Only an open **editor on the query you are syncing**
+holds a competing copy.
 
 ## What has not been tried
 

@@ -4,8 +4,9 @@ function openExtensionSettings() {
 }
 // The module 'vscode' contains the VS Code extensibility API
 import * as vscode from 'vscode';
-import { parseSection, diffQueries } from './mSection';
-import { registerExcelSymbols, unregisterExcelSymbols, explainRegistration, watchForPowerQueryExtension, findLegacyLeftovers } from './powerQuerySymbols';
+import { parseSection, diffQueries, explainUnsafeSection } from './mSection';
+import { planMetadata } from './mashupMetadata';
+import { registerExcelSymbols, unregisterExcelSymbols, explainRegistration, watchForPowerQueryExtension, findLegacyLeftovers, removeLegacySymbolDirectories } from './powerQuerySymbols';
 import {
 	explainInvisibleWorkbook,
 	describeLiveMatch,
@@ -14,6 +15,7 @@ import {
 	getLiveStatus,
 	hasOwnerLockFile,
 	isLiveSyncSupported,
+	LiveStatus,
 	shouldRefuseUnsavedWorkbook,
 	writeLive
 } from './excelLive';
@@ -747,6 +749,11 @@ export type SyncOutcome =
 	| { status: 'partial'; failures: { name: string; message: string }[] }
 	| { status: 'aborted' };
 
+/** `2 REMOVED: A, B` - the first five by name; the log always has them all. */
+function describeRemoved(names: string[]): string {
+	return `${names.length} REMOVED: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ', ...' : ''}`;
+}
+
 async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncOutcome> {
 	let backupPath: string | null = null;
 	
@@ -854,15 +861,8 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 				//
 				// Saving on their behalf is not ours to do - it would commit changes they may still have
 				// been deciding about. Say what is in the way and let them choose.
-				if (config.get<boolean>('sync.requireSavedWorkbook', true)
-					&& shouldRefuseUnsavedWorkbook(probe)) {
-					const message = `${path.basename(excelFile)} has unsaved changes in Excel. Save it there `
-						+ 'first - a backup can only capture what is on disk, so syncing now would write over '
-						+ 'work that nothing has a copy of.';
-					log(message, 'syncToExcel', 'warn');
-					vscode.window.showWarningMessage(message);
-					return { status: 'aborted' };
-				}
+				if (refuseBusyExcel(excelFile, probe.reason)) { return { status: 'aborted' }; }
+				if (refuseUnsavedWorkbook(excelFile, probe, config)) { return { status: 'aborted' }; }
 				if (probe.open && probe.saved === false) {
 					log('Workbook has unsaved changes and sync.requireSavedWorkbook is off - '
 						+ 'writing anyway. The backup holds the last SAVED state, not what is in Excel.',
@@ -958,124 +958,160 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 			vscode.window.showErrorMessage('No Power Query M code found in file.');
 			return { status: 'aborted' };
 		}
-		
-		// Create backup of Excel file if enabled
-		
-		if (config.get<boolean>('backup.autoBackupBeforeSync', true)) {
-			const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-			backupPath = getBackupPath(excelFile, timestamp);
-			
-			// Ensure backup directory exists
-			const backupDir = path.dirname(backupPath);
-			if (!fs.existsSync(backupDir)) {
-				fs.mkdirSync(backupDir, { recursive: true });
+
+		// PQ-37: the .m file is authoritative, so a query missing from it is DELETED - which makes a
+		// file we cannot fully read dangerous rather than merely wrong. One unclosed quote hides every
+		// query below it. Everything that can refuse runs BEFORE the backup: a refused sync repeated
+		// on every save would otherwise push real backups out of the retention limit.
+		const section = parseSection(cleanMCode);
+		const headerLines = mContent.slice(0, mContent.indexOf(cleanMCode)).split('\n').length - 1;
+		const refuseUnsafe = (target: 'live' | 'file', removing: string[] = []): boolean => {
+			const unsafe = explainUnsafeSection(section, target, headerLines, removing);
+			if (unsafe === undefined) { return false; }
+			const message = `Not synced - ${path.basename(mFile)}, ${unsafe}. The workbook was not changed.`;
+			log(message, 'syncToExcel', 'error');
+			vscode.window.showErrorMessage(message);
+			return true;
+		};
+		if (refuseUnsafe('file')) { return { status: 'aborted' }; }
+
+		let liveStatus: LiveStatus | undefined;
+		const liveExtensionPath = vscode.extensions
+			.getExtension('ewc3labs.excel-power-query-editor')?.extensionPath;
+		if (config.get<boolean>('sync.liveWhenOpen', false) && isLiveSyncSupported()) {
+			if (!liveExtensionPath) {
+				log('Live sync enabled but the extension path is unavailable; using the on-disk writer',
+					'syncToExcel', 'warn');
+			} else {
+				liveStatus = await getLiveStatus(excelFile, liveExtensionPath);
+				if (refuseBusyExcel(excelFile, liveStatus.reason)) { return { status: 'aborted' }; }
 			}
-			
-			fs.copyFileSync(excelFile, backupPath);
-			vscode.window.showInformationMessage(`Syncing to Excel... (Backup created: ${path.basename(backupPath)})`);
-			log(`Backup created: ${backupPath}`, 'syncToExcel', 'verbose');
-			
-			// Clean up old backups
-			cleanupOldBackups(excelFile);
-		} else {
-			vscode.window.showInformationMessage(`Syncing to Excel... (No backup - disabled in settings)`);
+		}
+		if (liveStatus?.available && liveStatus.open) {
+			if (refuseUnsafe('live', diffQueries(section, liveStatus.queries).missingFromDocument)) {
+				return { status: 'aborted' };
+			}
+			// Asked again here because the check above only runs when the file looked LOCKED. With
+			// watch.checkExcelWriteable off it always looks writable, and that skipped this entirely.
+			if (refuseUnsavedWorkbook(excelFile, liveStatus, config)) { return { status: 'aborted' }; }
 		}
 		
+		// Taken by each writer just before it writes, never sooner. Every backup can push the oldest one
+		// out of retention, so a sync that is refused on every save must not take any.
+		const backUp = (): void => {
+			if (config.get<boolean>('backup.autoBackupBeforeSync', true)) {
+				const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+				backupPath = getBackupPath(excelFile, timestamp);
+
+				// Ensure backup directory exists
+				const backupDir = path.dirname(backupPath);
+				if (!fs.existsSync(backupDir)) {
+					fs.mkdirSync(backupDir, { recursive: true });
+				}
+
+				fs.copyFileSync(excelFile, backupPath);
+				vscode.window.showInformationMessage(`Syncing to Excel... (Backup created: ${path.basename(backupPath)})`);
+				log(`Backup created: ${backupPath}`, 'syncToExcel', 'verbose');
+
+				// Clean up old backups
+				cleanupOldBackups(excelFile);
+			} else {
+				vscode.window.showInformationMessage(`Syncing to Excel... (No backup - disabled in settings)`);
+			}
+		};
+
 		// --- live sync -----------------------------------------------------------------------
 		// If Excel already has this workbook open, the zip below cannot be written: Excel holds an
 		// exclusive WRITE lock. Historically that meant failing, or waiting for the user to close
 		// the file. Instead, ask the running Excel to make the change through its own object model.
 		//
-		// The backup above still ran, deliberately. A live write leaves the workbook dirty rather
+		// It is still backed up first, deliberately. A live write leaves the workbook dirty rather
 		// than changing the file, but the user may well save it - and then the on-disk state has
 		// changed with no backup, which is not a trade this project makes.
-		if (config.get<boolean>('sync.liveWhenOpen', false) && isLiveSyncSupported()) {
-			const extensionPath = vscode.extensions
-				.getExtension('ewc3labs.excel-power-query-editor')?.extensionPath;
+		if (liveStatus !== undefined && liveExtensionPath) {
+			const status = liveStatus;
 
-			if (!extensionPath) {
-				log('Live sync enabled but the extension path is unavailable; using the on-disk writer',
-					'syncToExcel', 'warn');
+			if (!status.available) {
+				// Not a failure. Excel is not running, or we could not ask - either way the file
+				// is not locked by it, so the normal path below is the right answer.
+				log(`Live sync unavailable (${status.reason}); using the on-disk writer`,
+					'syncToExcel', 'debug');
+			} else if (!status.open) {
+				log('Workbook is not open in Excel; using the on-disk writer', 'syncToExcel', 'debug');
 			} else {
-				const status = await getLiveStatus(excelFile, extensionPath);
+				const diff = diffQueries(section, status.queries);
+				const payload = [...diff.update, ...diff.add]
+					.map(q => ({ name: q.name, formula: q.expression }));
 
-				if (!status.available) {
-					// Not a failure. Excel is not running, or we could not ask - either way the file
-					// is not locked by it, so the normal path below is the right answer.
-					log(`Live sync unavailable (${status.reason}); using the on-disk writer`,
-						'syncToExcel', 'debug');
-				} else if (!status.open) {
-					log('Workbook is not open in Excel; using the on-disk writer', 'syncToExcel', 'debug');
-				} else {
-					const section = parseSection(cleanMCode);
-					if (section.queries.length === 0) {
-						log('No shared bindings found in the .m file; using the on-disk writer',
-							'syncToExcel', 'warn');
-					} else {
-						const diff = diffQueries(section, status.queries);
-						const payload = [...diff.update, ...diff.add]
-							.map(q => ({ name: q.name, formula: q.expression }));
+				log(`Live sync: ${diff.update.length} to update, ${diff.add.length} to add, ` +
+					`${diff.missingFromDocument.length} to remove (in the workbook, not in the file)`,
+					'syncToExcel', 'info');
 
-						log(`Live sync: ${diff.update.length} to update, ${diff.add.length} to add, ` +
-							`${diff.missingFromDocument.length} in the workbook but not the file`,
-							'syncToExcel', 'info');
+				backUp();
+				const result = await writeLive(excelFile, payload, liveExtensionPath);
 
-						const result = await writeLive(excelFile, payload, extensionPath);
-
-						if (!result.ok && result.reason) {
-							throw new Error(`Live sync failed: ${result.reason}`);
-						}
-						if (result.failures.length > 0) {
-							const detail = result.failures.map(f => `${f.name}: ${f.message}`).join('; ');
-							vscode.window.showWarningMessage(
-								`Synced to the open workbook, but ${result.failures.length} query(s) FAILED: ${detail}`);
-						}
-
-						const parts: string[] = [];
-						if (result.updated.length) { parts.push(`${result.updated.length} updated`); }
-						if (result.added.length) { parts.push(`${result.added.length} added`); }
-						if (result.unchanged.length) { parts.push(`${result.unchanged.length} unchanged`); }
-
-						// Say plainly that the file on disk has NOT changed. A user who has been
-						// trained by every previous version to expect a written file needs to know
-						// their workbook now has unsaved changes.
-						// Tell the truth per workbook, because the two cases genuinely differ. MEASURED:
-						// with AutoSave on, a write through COM is committed to disk within about two
-						// seconds and closing without saving does NOT undo it. Promising a review step
-						// there would be false, and false in the direction that loses work.
-						const saveNote = !result.dirty && !result.autoSaveOn
-							? ' — nothing needed changing.'
-							: result.autoSaveOn
-								? ' — AutoSave is on, so Excel saves this itself within seconds. To undo, '
-								  + 'use version history in OneDrive or SharePoint.'
-								: ' — the workbook now has unsaved changes in Excel, save it there.';
-
-						// A sync where some queries failed is NOT a success, and must not be announced
-						// as one. The warning above names the failures, but the message that arrives
-						// second is the one that stays on screen and the level that gets logged is the
-						// one someone triaging an issue will read. Both have to tell the same story.
-						const partial = result.failures.length > 0;
-						const summary = partial
-							? `Synced to the open workbook with ${result.failures.length} failure(s) ` +
-							  `(${parts.join(', ') || 'no changes'})${saveNote}`
-							: `Synced to the open workbook (${parts.join(', ') || 'no changes'})${saveNote}`;
-
-						log(summary, 'syncToExcel', partial ? 'warn' : 'success');
-						if (!partial) {
-							vscode.window.showInformationMessage(summary);
-						}
-
-						if (diff.missingFromDocument.length > 0) {
-							// Never deleted, only reported - see diffQueries.
-							const names = diff.missingFromDocument.join(', ');
-							log(`Left alone (present in the workbook, absent from the .m file): ${names}`,
-								'syncToExcel', 'info');
-						}
-						return partial
-							? { status: 'partial', failures: result.failures }
-							: { status: 'success' };
-					}
+				if (refuseBusyExcel(excelFile, result.reason)) { return { status: 'aborted' }; }
+				if (!result.ok && result.reason) {
+					throw new Error(`Live sync failed: ${result.reason}`);
 				}
+				if (result.failures.length > 0) {
+					const detail = result.failures.map(f => `${f.name}: ${f.message}`).join('; ');
+					vscode.window.showWarningMessage(
+						`Synced to the open workbook, but ${result.failures.length} query(s) FAILED: ${detail}`);
+				}
+
+				const parts: string[] = [];
+				if (result.updated.length) { parts.push(`${result.updated.length} updated`); }
+				if (result.added.length) { parts.push(`${result.added.length} added`); }
+				if (result.unchanged.length) { parts.push(`${result.unchanged.length} unchanged`); }
+				// PQ-37: a removal is the one outcome a user might not have intended, so it is NAMED in
+				// the sentence they actually see. The log below always has the full list.
+				if (result.removed.length) {
+					parts.push(describeRemoved(result.removed));
+				}
+
+				// Say plainly that the file on disk has NOT changed. A user who has been
+				// trained by every previous version to expect a written file needs to know
+				// their workbook now has unsaved changes.
+				// Tell the truth per workbook, because the two cases genuinely differ. MEASURED:
+				// with AutoSave on, a write through COM is committed to disk within about two
+				// seconds and closing without saving does NOT undo it. Promising a review step
+				// there would be false, and false in the direction that loses work.
+				const saveNote = !result.dirty && !result.autoSaveOn
+					? ' — nothing needed changing.'
+					: result.autoSaveOn
+						? ' — AutoSave is on, so Excel saves this itself within seconds. To undo, '
+						  + 'use version history in OneDrive or SharePoint.'
+						: ' — the workbook now has unsaved changes in Excel, save it there.';
+
+				// A sync where some queries failed is NOT a success, and must not be announced
+				// as one. The warning above names the failures, but the message that arrives
+				// second is the one that stays on screen and the level that gets logged is the
+				// one someone triaging an issue will read. Both have to tell the same story.
+				const partial = result.failures.length > 0;
+				const summary = partial
+					? `Synced to the open workbook with ${result.failures.length} failure(s) ` +
+					  `(${parts.join(', ') || 'no changes'})${saveNote}`
+					: `Synced to the open workbook (${parts.join(', ') || 'no changes'})${saveNote}`;
+
+				log(summary, 'syncToExcel', partial ? 'warn' : 'success');
+				if (!partial) {
+					vscode.window.showInformationMessage(summary);
+				}
+
+				// PQ-37: the .m file is authoritative, so a query only in the workbook is
+				// deleted - the same outcome the closed-file path has produced since 0.5.1.
+				// Report from result.removed, not from the diff: the diff is what we INTENDED
+				// to remove, and a delete can fail on a query with a loaded table behind it.
+				// Those arrive in result.failures and are already surfaced above.
+				if (result.removed.length > 0) {
+					const names = result.removed.join(', ');
+					log(`REMOVED from the workbook (absent from the .m file): ${names}`,
+						'syncToExcel', 'warn');
+				}
+				return partial
+					? { status: 'partial', failures: result.failures }
+					: { status: 'success' };
 			}
 		}
 
@@ -1194,17 +1230,40 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 			}
 			
 			log('DataMashup parsed successfully, updating formula...', 'syncToExcel', 'debug');
+			const namesBefore = parseSection(String(parseResult.getFormula() ?? '')).queries.map(q => q.name);
 			// Use setFormula to update the M code (this also calls resetPermissions)
 			parseResult.setFormula(cleanMCode);
 			
 			log('Formula updated, generating new DataMashup content...', 'syncToExcel', 'debug');
 			// Use save to get the updated base64 binary content
-			const newBase64Content = await parseResult.save();
+			let newBase64Content = await parseResult.save();
 			
 			log(`excel-datamashup save() returned type: ${typeof newBase64Content}, length: ${String(newBase64Content).length}`, 'syncToExcel', 'debug');
 			
 			if (typeof newBase64Content === 'string' && newBase64Content.length > 0) {
 				log('✅ excel-datamashup approach succeeded, updating Excel file...', 'syncToExcel', 'debug');
+
+				// PQ-40: the library rewrites the code but not the workbook's own list of queries, and
+				// Excel cannot read ANY query when the two disagree about a removed one.
+				const names = section.queries.map(q => q.name);
+				const plan = planMetadata(newBase64Content, names);
+				const refuse = plan === undefined
+					// Edits alone do not need the list, so only a changed set of queries is stopped.
+					? (namesBefore.slice().sort().join('\n') === names.slice().sort().join('\n')
+						? undefined
+						: 'queries were added or removed, and this workbook\'s query list could not be read')
+					// "Missing" may only mean it lost its `shared`, or sits behind a missing quote.
+					: (plan.removed.length > 0
+						? explainUnsafeSection(section, 'live', headerLines, plan.removed)
+						: undefined);
+				if (refuse !== undefined) {
+					const message = `Not synced - ${path.basename(mFile)}, ${refuse}. The workbook was not changed.`;
+					log(message, 'syncToExcel', 'error');
+					vscode.window.showErrorMessage(message);
+					return { status: 'aborted' };
+				}
+				const removed = plan?.removed ?? [];
+				if (plan !== undefined) { newBase64Content = plan.apply(); }
 				// Success! Now we need to reconstruct the full DataMashup XML with new base64 content
 				// Replace the base64 content inside the DataMashup tags
 				const dataMashupRegex = /<DataMashup[^>]*>(.*?)<\/DataMashup>/s;
@@ -1232,10 +1291,15 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 				
 				// Write the updated Excel file
 				const updatedBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+				backUp();
 				fs.writeFileSync(excelFile, updatedBuffer);
 				
-				vscode.window.showInformationMessage(`✅ Successfully synced Power Query to Excel: ${path.basename(excelFile)}`);
+				const removedNote = removed.length ? ` (${describeRemoved(removed)})` : '';
+				vscode.window.showInformationMessage(`✅ Successfully synced Power Query to Excel: ${path.basename(excelFile)}${removedNote}`);
 				log(`Successfully synced Power Query to Excel: ${path.basename(excelFile)}`, 'syncToExcel', 'success');
+				if (removed.length) {
+					log(`REMOVED from the workbook (absent from the .m file): ${removed.join(', ')}`, 'syncToExcel', 'warn');
+				}
 				
 				// Open Excel after sync if enabled
 				const config = getConfig();
@@ -2466,6 +2530,33 @@ async function debouncedSyncToExcel(mFile: string): Promise<void> {
 	log(`Sync debounced for ${path.basename(mFile)} (${debounceMs}ms)`, 'debouncedSyncToExcel', 'verbose');
 }
 
+/** Refuse, and say so, when Excel is not taking requests: a cell being edited, or a dialog open. */
+function refuseBusyExcel(excelFile: string, reason: string | undefined): boolean {
+	if (reason !== 'excel-busy') { return false; }
+	const message = `Not synced - Excel is busy with ${path.basename(excelFile)}. If you are typing in a cell, `
+		+ 'press Enter or Esc; if a dialog is open, close it. Then sync again. The workbook was not changed.';
+	log(message, 'syncToExcel', 'warn');
+	vscode.window.showWarningMessage(message);
+	return true;
+}
+
+/** Refuse, and say so, when the open workbook holds edits no file has a copy of. */
+function refuseUnsavedWorkbook(
+	excelFile: string,
+	status: LiveStatus,
+	config: { get<T>(key: string, fallback: T): T | undefined }
+): boolean {
+	if (!config.get<boolean>('sync.requireSavedWorkbook', true) || !shouldRefuseUnsavedWorkbook(status)) {
+		return false;
+	}
+	const message = `${path.basename(excelFile)} has unsaved changes in Excel. Save it there `
+		+ 'first - a backup can only capture what is on disk, so syncing now would write over '
+		+ 'work that nothing has a copy of.';
+	log(message, 'syncToExcel', 'warn');
+	vscode.window.showWarningMessage(message);
+	return true;
+}
+
 // Check if Excel file is writable (not locked)
 async function isExcelFileWritable(excelFile: string): Promise<boolean> {
 	const config = getConfig();
@@ -2499,25 +2590,85 @@ const LEGACY_SYMBOLS_NOTICE_KEY = 'excelPowerQueryEditor.legacySymbolsNoticeShow
 
 async function reportLegacySymbolLeftovers(context: vscode.ExtensionContext): Promise<void> {
 	try {
-		if (context.globalState.get<boolean>(LEGACY_SYMBOLS_NOTICE_KEY)) { return; }
-
-		const { folders, settingStillPoints } = findLegacyLeftovers();
+		const { folders, settingStillPoints, deadSettingPaths } = findLegacyLeftovers();
 		if (folders.length === 0 && !settingStillPoints) { return; }
+
+		// A DEAD entry is a different thing from a stale one, and must not be suppressed.
+		//
+		// Stale means a redundant copy is loading - worth saying once. Dead means the folder is gone
+		// and the Power Query extension reports EntryNotFound on every window reload, which no
+		// amount of dismissing will stop. Worse, that state is the one our own advice creates: we
+		// reveal the folder, the user deletes it, and the entry we left behind becomes permanent.
+		//
+		// So this notice keeps coming back until the cause is removed - and then it stops because
+		// there is nothing left to report, not because it was muted.
+		const dead = deadSettingPaths.length > 0;
+		if (!dead && context.globalState.get<boolean>(LEGACY_SYMBOLS_NOTICE_KEY)) { return; }
 
 		log(`Legacy symbols leftovers found: ${folders.length} folder(s), `
 			+ `setting still points: ${settingStillPoints}`, 'excelSymbols', 'info');
 
-		// Two different situations, and only one of them is actively doing something.
-		const message = settingStillPoints
-			? "Excel symbols now come from the Power Query API, but this extension's old symbols "
-				+ "folder is still listed in powerquery.client.additionalSymbolsDirectories - so a "
-				+ "stale copy is still being loaded. Nothing has been deleted."
-			: "This extension used to write an Excel symbols file to disk. It no longer does, and "
-				+ "the old folder is still there. Nothing has been deleted.";
-
+		// THREE situations, not two. Only one of them is an error, and it is the one a user sees.
+		const REMOVE = 'Remove the Setting';
 		const SHOW = 'Show Me';
 		const DISMISS = "Don't Show Again";
-		const choice = await vscode.window.showInformationMessage(message, SHOW, DISMISS);
+		const LATER = 'Not Now';
+
+		let message: string;
+		let actions: string[];
+
+		if (dead) {
+			message = "Power Query is reporting an error on every reload because "
+				+ "powerquery.client.additionalSymbolsDirectories points at this extension's old "
+				+ "symbols folder, which no longer exists: " + deadSettingPaths.join(', ')
+				+ ". Removing that entry is safe - the folder is already gone, and Excel symbols now "
+				+ "come from the Power Query API. Other entries in the setting are left alone.";
+			actions = [REMOVE, LATER];
+		} else if (settingStillPoints) {
+			message = "Excel symbols now come from the Power Query API, but this extension's old "
+				+ "symbols folder is still listed in powerquery.client.additionalSymbolsDirectories "
+				+ "- so a stale copy is still being loaded, and it will never update again. "
+				+ "Removing the entry leaves the folder on disk.";
+			actions = [REMOVE, SHOW, DISMISS];
+		} else {
+			message = "This extension used to write an Excel symbols file to disk. It no longer "
+				+ "does, and the old folder is still there. Nothing has been deleted.";
+			actions = [SHOW, DISMISS];
+		}
+
+		const choice = await vscode.window.showInformationMessage(message, ...actions);
+
+		if (choice === REMOVE) {
+			const cleanup = await removeLegacySymbolDirectories();
+
+			if (cleanup.removed.length > 0) {
+				// Name the scopes. The same dead entry can sit in several settings files at once,
+				// and saying only "removed" leaves no way to tell a complete job from a partial one.
+				log(`Removed ${cleanup.removed.length} legacy symbols path(s) from `
+					+ `${cleanup.scopes.join(', ')}: ${cleanup.removed.join(', ')}`,
+					'excelSymbols', 'info');
+				vscode.window.showInformationMessage(
+					`Removed the old symbols folder from your settings (${cleanup.scopes.join(', ')}). `
+					+ 'The Power Query error should not return after the next reload.');
+			} else if (cleanup.failures.length === 0) {
+				// Nothing matched, which means something else owns the entry - say that rather than
+				// claiming success over a setting we did not change.
+				vscode.window.showWarningMessage(
+					"Nothing was changed: the setting no longer names this extension's symbols "
+					+ 'folder. If the error persists, the entry belongs to something else.');
+			}
+
+			if (cleanup.failures.length > 0) {
+				const detail = cleanup.failures.map(f => `${f.scope}: ${f.message}`).join('; ');
+				log(`Could not remove the legacy symbols path from ${detail}`, 'excelSymbols', 'warn');
+				vscode.window.showWarningMessage(
+					`Could not update every settings file - ${detail}. Remove `
+					+ '"additionalSymbolsDirectories" by hand in the files that still name '
+					+ 'excel-pq-symbols.');
+			}
+			// Deliberately NOT suppressed on success: if an entry survived in a scope we could not
+			// write, the notice should come back and say so rather than go quiet.
+		}
 
 		if (choice === SHOW && folders.length > 0) {
 			await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(folders[0]));

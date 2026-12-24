@@ -2,7 +2,7 @@
   "name": "excel-power-query-editor",
   "displayName": "Excel Power Query Editor",
   "description": "Edit Power Query M as files in VS Code - with Copilot, Claude, or any AI coding agent - and sync back to Excel, including workbooks Excel already has open.",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "publisher": "ewc3labs",
   "repository": {
     "type": "git",
@@ -347,7 +347,7 @@
         "excel-power-query-editor.sync.liveWhenOpen": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "**Beta — Windows + Excel only.** When the workbook is already open in Excel, write the query changes straight into it through Excel itself instead of failing or waiting for the file to be closed. The file on disk is not touched — the workbook is left with unsaved changes for you to review and save.\n\nOff by default. This talks to Excel through COM, and Excel varies a great deal between versions, update channels and managed environments. If it declines to work, set `#excel-power-query-editor.log.level#` to `debug` and [open an issue](https://github.com/ewc3labs/excel-power-query-editor/issues) with the `live sync ...` line from the output channel.\n\nClosed workbooks are unaffected, and so is extraction.",
+          "markdownDescription": "**Windows + Excel only.** When the workbook is already open in Excel, write the query changes straight into it through Excel itself instead of failing or waiting for the file to be closed. The file on disk is not touched — the workbook is left with unsaved changes for you to review and save.\n\n**The `.m` file is authoritative.** Sync makes the workbook match the file, so a query in the workbook that your `.m` file does not contain is **deleted** — the same as syncing to a closed workbook. Every removal is named in the log and the completion message, and a backup is taken first. Add a query by hand in Excel? Re-extract before you sync.\n\n**One editor at a time.** Edit a given query in VS Code *or* in Excel's Power Query editor, never both. If that query is open in Excel's editor, Excel is holding its own copy of the M and your synced change will not appear there — and nothing announces it. Close the Power Query editor before syncing.\n\nOff by default, so turn it on deliberately. If it declines to work, set `#excel-power-query-editor.log.level#` to `debug` and [open an issue](https://github.com/ewc3labs/excel-power-query-editor/issues) with the `live sync ...` line from the output channel.\n\nClosed workbooks are unaffected, and so is extraction.",
           "order": 20
         },
         "excel-power-query-editor.sync.requireSavedWorkbook": {
@@ -445,7 +445,7 @@
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
     "package": "npm run check-types && npm run lint && node esbuild.js --production",
-    "package-vsix": "npm run package && vsce package --out dist/",
+    "package-vsix": "npm run package && node scripts/package-vsix.js --out dist/",
     "bump-version": "node scripts/bump-version.js",
     "install-local": "npm run package-vsix && node scripts/install-extension.js",
     "dev-install": "npm run package-vsix && node scripts/install-extension.js --force",

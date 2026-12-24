@@ -103,6 +103,12 @@ export interface LiveWriteResult {
 	added: string[];
 	/** Present in the workbook already, byte-identical, so deliberately not written. */
 	unchanged: string[];
+	/**
+	 * PQ-37: queries deleted because the `.m` file did not contain them. The file is authoritative,
+	 * so this is the normal outcome of removing a query from it - not an error. Named in the log and
+	 * in the completion message, because a silent deletion is the one thing worse than a loud one.
+	 */
+	removed: string[];
 	failures: { name: string; message: string }[];
 	/** The workbook has unsaved changes - true after any real write. */
 	dirty?: boolean;
@@ -215,13 +221,13 @@ export async function writeLive(
 	queries: LiveQuery[],
 	extensionPath: string
 ): Promise<LiveWriteResult> {
-	const empty: LiveWriteResult = { ok: false, open: false, updated: [], added: [], unchanged: [], failures: [] };
+	const empty: LiveWriteResult = { ok: false, open: false, updated: [], added: [], unchanged: [], removed: [], failures: [] };
 
 	// Nothing to write succeeds everywhere. There is nothing platform-specific about doing
 	// nothing, and reporting 'not-windows' for an empty request made Linux CI fail on a call
 	// that had asked for no work at all.
 	if (queries.length === 0) {
-		return { ok: true, open: true, updated: [], added: [], unchanged: [], failures: [] };
+		return { ok: true, open: true, updated: [], added: [], unchanged: [], removed: [], failures: [] };
 	}
 	if (!isLiveSyncSupported()) {
 		return { ...empty, reason: 'not-windows' };
@@ -243,6 +249,7 @@ export async function writeLive(
 			updated: Array.isArray(r.updated) ? (r.updated as string[]) : [],
 			added: Array.isArray(r.added) ? (r.added as string[]) : [],
 			unchanged: Array.isArray(r.unchanged) ? (r.unchanged as string[]) : [],
+			removed: Array.isArray(r.removed) ? (r.removed as string[]) : [],
 			failures: Array.isArray(r.failures)
 				? (r.failures as { name: string; message: string }[])
 				: [],
