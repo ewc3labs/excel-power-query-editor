@@ -36,14 +36,9 @@ extension. If an item here turns out to be about the whole estate, it moves and 
 
 **Items:**
 
-- [ ] **PQ-15 fails, and the test itself is the likeliest cause.** It forces CRLF onto the query
-      body (`readBack.replace(/\r?\n/g, '\r\n')`) and builds the header with the fixture's own line
-      ending. The fixture `simple_StudentResults.m` was CRLF when PQ-15 passed on 2026-08-14, and
-      the LF policy commit `f3d4d8d` (2026-08-16) converted it: **12 CR bytes before, 0 after**. So
-      the rebuilt document is LF header plus CRLF body, and never equals the source. **Not verified
-      either way:** whether extracting from an open workbook produces mixed line endings for real
-      users. The first read of this failure claimed it did, and the test line explains it without
-      needing that. Settle it before changing the product.
+- [x] **PQ-15 failed because of the test, not the product.** It forced CRLF onto what Excel
+      returned, and the LF policy had converted the fixture. Compared as raw bytes, an LF document
+      survives the trip through Excel unchanged. Fixed 2026-12-24. [PQ-15]
 - [x] **The suite disabled itself after one run.** Teardown never closed its workbook (backslashes
       doubled inside a single-quoted PowerShell string), so Excel stayed running and every later run
       skipped all five tests as "Excel is already running". The teardown swallowed its errors, so
@@ -158,12 +153,25 @@ extension. If an item here turns out to be about the whole estate, it moves and 
       and say so in the notification. Off-by-default protects the user who never opts in. Disarm-on-
       failure protects the one who did.
 
-- [ ] **UNTESTED, AND THE ONE THAT WORRIES ME: what happens when the Power Query editor or the Get
-      Data wizard is open while we write?** The editor is modal to Excel, so the likely outcome is
-      that our busy-retry - 150/300/450/600ms, written on the assumption that *"Excel dialogs are
-      brief"* - exhausts and the write fails before touching anything. That is the safe result, and
-      the message the user gets would still be a raw COM error rather than "close the Power Query
-      editor and try again".
+- [x] **ANSWERED BY THE PROD SOAK, 2026-11-11 — and it was the second scenario, the quiet one.**
+      Wilson ran the pre-release against real MedAR workbooks: syncing a query that is open in
+      Excel's Power Query editor **does not work and does not fail loudly.** The write reports
+      success, the open editor never shows the change because Excel is holding its own copy of the
+      M, and *Close & Load* writes that copy back. Exactly the hazard predicted below, confirmed in
+      production rather than in a test. **Resolved as documentation, not code:** you cannot edit one
+      query in two editors at once, and no amount of our code changes that. Now stated plainly in
+      `Live_Sync.md` ("One editor at a time"), `User_Guide.md`, the README and the setting's own
+      description. A code answer - refusing the write when an editor holds the query - needs a way
+      to detect that state, which is not in this slice; if it becomes one, it supersedes the docs
+      rather than replacing them. **Still open, deliberately:** the *first* scenario below, the raw
+      COM error when the busy-retry exhausts against a modal dialog, has not been seen in the soak.
+      The message layer work (the discarded HRESULT item above) is what would improve it.
+
+- [ ] **UNTESTED: what happens when the Power Query editor or the Get Data wizard is open while we
+      write?** The editor is modal to Excel, so the likely outcome is that our busy-retry -
+      150/300/450/600ms, written on the assumption that *"Excel dialogs are brief"* - exhausts and
+      the write fails before touching anything. That is the safe result, and the message the user
+      gets would still be a raw COM error rather than "close the Power Query editor and try again".
 
       The scenario that actually needs proving is the other one: **if the write succeeds while the
       editor holds that query open, does Close & Load overwrite it?** The sync would report success
@@ -180,10 +188,12 @@ extension. If an item here turns out to be about the whole estate, it moves and 
 ## 2026-08-14 — first pass, adopting the documentation conventions
 **Items:**
 
-- [ ] **The two write paths disagree about deletion and nothing says so.** File sync replaces the
+- [x] **The two write paths disagree about deletion and nothing says so.** File sync replaces the
       whole section document, so a query absent from the .m is deleted. Live sync diffs per query
       and never deletes. Same command, same file, opposite outcome depending on whether Excel
-      happens to be open. Neither behavior is documented and neither was chosen. [PQ-23]
+      happens to be open. Neither behavior is documented and neither was chosen. **[PQ-37] minted in
+      roadmap to address** — settled 2026-11-17 by full replace on both paths; [PQ-23] and the rest
+      of PQ-22..PQ-27 are retired.
 
 - [ ] **The dev loop produces false negatives.** Reinstalling the extension does not affect a
       RUNNING VS Code: the extension host keeps executing whatever it loaded at startup, so a fix

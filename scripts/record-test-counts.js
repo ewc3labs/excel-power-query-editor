@@ -5,9 +5,9 @@
 // so a regex counting declarations reports 115 where the suite has 119. Counting text gets the wrong
 // answer for any suite that generates tests, and this one does.
 //
-// WHY TOTAL, NOT PASSING. `passing` depends on the machine: the five live sync integration tests need
-// Excel, so a developer rig with Excel reports 119 passing and 0 pending, while CI - on Windows as
-// well as Linux, since no runner has Excel - reports 114 passing and 5 pending. **Total is the same
+// WHY TOTAL, NOT PASSING. `passing` depends on the machine: the live sync integration tests need
+// Excel, so a developer rig with Excel reports none pending, while CI - on Windows as well as Linux,
+// since no runner has Excel - reports every one of them pending. **Total is the same
 // everywhere**, which makes it the only count that is true regardless of where it was measured.
 //
 //   npm run test:counts     run the suite and rewrite test-counts.json
@@ -75,7 +75,7 @@ child.on('close', code => {
 	}
 
 	// ONLY `total` is written. passing/pending depend on whether the machine has Excel - this rig
-	// reports 119 passing and 0 pending, every CI runner reports 114 and 5 - so persisting them makes
+	// reports none pending, every CI runner reports the whole live sync suite - so persisting them makes
 	// the file differ by machine, and any check comparing it fails for everyone but its author.
 	// `total` is the same everywhere, which is the whole reason it is the number we publish.
 	const next = JSON.stringify({ total }, null, 2) + '\n';

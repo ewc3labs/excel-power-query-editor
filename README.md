@@ -27,7 +27,7 @@
 
 <!-- BADGES -->
 <p align="center">
-<img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg">&nbsp;<!--ewc3:badgeVersion--><img alt="Version" src="https://img.shields.io/badge/Version-0.7.3-brightgreen.svg"><!--/ewc3:badgeVersion-->&nbsp;<!--ewc3:badgeTestsHtml--><img alt="Tests" src="https://img.shields.io/badge/tests-160-brightgreen.svg"><!--/ewc3:badgeTestsHtml-->&nbsp;<a href="https://marketplace.visualstudio.com/items?itemName=ewc3labs.excel-power-query-editor"><img alt="VS Code Marketplace" src="https://img.shields.io/badge/VS_Code-Marketplace-blue.svg"></a>&nbsp;<a href="https://www.buymeacoffee.com/ewc3labs"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-yellow?logo=buy-me-a-coffee&logoColor=white"></a>
+<img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg">&nbsp;<!--ewc3:badgeVersion--><img alt="Version" src="https://img.shields.io/badge/Version-0.7.4-brightgreen.svg"><!--/ewc3:badgeVersion-->&nbsp;<!--ewc3:badgeTestsHtml--><img alt="Tests" src="https://img.shields.io/badge/tests-203-brightgreen.svg"><!--/ewc3:badgeTestsHtml-->&nbsp;<a href="https://marketplace.visualstudio.com/items?itemName=ewc3labs.excel-power-query-editor"><img alt="VS Code Marketplace" src="https://img.shields.io/badge/VS_Code-Marketplace-blue.svg"></a>&nbsp;<a href="https://www.buymeacoffee.com/ewc3labs"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-yellow?logo=buy-me-a-coffee&logoColor=white"></a>
 </p>
 <!-- /BADGES -->
 
@@ -59,7 +59,8 @@ the change goes straight into it through Excel itself:
   them, and you save when you're ready.
 - Queries you didn't touch are left alone. Identical M isn't rewritten, so nothing is marked dirty
   for no reason.
-- A query in the workbook that isn't in your `.m` file is **reported, never deleted**.
+- A query in the workbook that isn't in your `.m` file is **deleted** — the `.m` file *is* the
+  queries in the workbook. Every removal is named in the log and the completion message.
 - Workbook closed? It writes to the file as it always has. One decision, made per file, per save.
 
 Live sync needs Windows and Excel, because it works by asking Excel to make the change. Yes: the
@@ -72,10 +73,13 @@ work on macOS and Linux with no Excel installed, exactly as they always have.
 > Requested by [@namgaw][namgaw], who
 > wanted to stop closing his workbook to save his own query. Fair.
 
-> **Beta.** It works by talking to Excel through COM, and Excel varies enormously in the wild. It
-> never writes your file, so the worst case is that it declines and the normal path takes over. See
-> the [changelog](CHANGELOG.md) for what was measured to work and what has not been tried — and
-> please [report anything odd][report-anything-odd].
+> **Off by default — turn it on with one setting**, `sync.liveWhenOpen`. It never writes your file,
+> so the worst case is that it declines and the normal path takes over.
+>
+> **One rule:** edit a query in VS Code *or* in Excel's Power Query editor, not both at once. With
+> that editor open, Excel is holding its own copy and your synced change will not show up there —
+> quietly. Close it before syncing. [Live Sync](docs/Live_Sync.md) has the detail, and please
+> [report anything odd][report-anything-odd].
 
 ## Quick start
 
@@ -162,8 +166,7 @@ dead link, a wrong-case link, or a document nothing links to.
 The references are generated and checked in CI by [@ewc3labs/docs-tools][docs-tools], our own
 toolkit for keeping documentation from going stale. It is public, MIT, and has no dependencies, if
 you want it for your own repository.
-- **[Live sync design][live-sync-design]** — how writing to an open workbook works, and what was
-  measured to make it reliable
+- **[Live Sync](docs/Live_Sync.md)** — how writing to an open workbook behaves, and its limits
 - **[Contributing](docs/CONTRIBUTING.md)** · **[Changelog](CHANGELOG.md)** ·
   **[Support](SUPPORT.md)**
 
@@ -198,7 +201,6 @@ This stands on other people's work:
 [editexcelpqm]: https://github.com/amalanov/EditExcelPQM
 [excel-datamashup]: https://github.com/Vladinator/excel-datamashup
 [klipper]: https://github.com/Klipper3d/klipper
-[live-sync-design]: docs/design/live-sync-to-open-excel.md
 [marketplace]: https://marketplace.visualstudio.com/items?itemName=ewc3labs.excel-power-query-editor
 [microsoft]: https://marketplace.visualstudio.com/items?itemName=PowerQuery.vscode-powerquery
 [namgaw]: https://github.com/ewc3labs/excel-power-query-editor/discussions/3

@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
-import { parseSection, buildSection, detectEol, diffQueries, formatName } from '../src/mSection';
+import { parseSection, buildSection, detectEol, diffQueries, formatName, explainUnsafeSection } from '../src/mSection';
 
 /**
  * The section document is the unit the extension reads and writes on disk. Excel's object model
@@ -193,11 +193,91 @@ suite('M section documents', () => {
 			assert.deepStrictEqual(d.add.map(q => q.name), ['B']);
 		});
 
-		test('a query with no binding is REPORTED, never deleted', () => {
+		test('a query with no binding is the DELETE list (PQ-37)', () => {
 			const d = diffQueries(doc, ['A', 'B', 'Orphan']);
 			assert.deepStrictEqual(d.missingFromDocument, ['Orphan']);
-			// The point: nothing in the diff tells a caller to remove it.
-			assert.ok(!('remove' in d), 'there is deliberately no remove list');
+		});
+
+		test('an empty document reports every workbook query, and the caller must refuse', () => {
+			// The diff is honest here: no bindings means every query is missing from the document.
+			// Acting on it would empty the workbook, which is why the REFUSAL lives in the helper
+			// and not in this function - see the guard tests in excelLive.test.ts. This test exists
+			// so that nobody later "fixes" the diff to hide the case and quietly moves the hazard.
+			const emptyDoc = parseSection('section Section1;' + '\r\n');
+			const d = diffQueries(emptyDoc, ['A', 'B']);
+			assert.deepStrictEqual(d.missingFromDocument, ['A', 'B']);
+			assert.strictEqual(d.update.length, 0);
+			assert.strictEqual(d.add.length, 0);
+		});
+	});
+
+	/*
+	 * PQ-37 made a query's absence from the .m file mean "delete it". So every way this scanner can
+	 * MISS a query is a way to delete one, and each of these did exactly that before 0.7.4.
+	 */
+	suite('PQ-37: a file we cannot fully read must not delete anything', () => {
+		const H = 'section Section1;\n\n';
+		const live = (doc: string) => explainUnsafeSection(parseSection(H + doc), 'live');
+		const file = (doc: string) => explainUnsafeSection(parseSection(H + doc), 'file');
+		const names = (doc: string) => parseSection(H + doc).queries.map(q => q.name);
+
+		const broken: [string, string][] = [
+			['an unclosed string', 'shared A = "oops;\n\nshared B = 2;\n'],
+			['an unclosed string that balances again at a URL',
+				'shared A = "oops;\nshared B = Web.Contents("http://x");\nshared C = 1;\n'],
+			['an unclosed comment', 'shared A = 1 /* note;\n\nshared B = 2;\n'],
+			['an unclosed comment that borrows a later ending',
+				'shared A = 1 /* note;\nshared B = 2;\nshared C = /* x */ 3;\n'],
+		];
+		for (const [what, doc] of broken) {
+			test(`${what} is refused by both writers, naming the line it starts on`, () => {
+				assert.match(live(doc) ?? '', /^line 3: /);
+				assert.match(file(doc) ?? '', /^line 3: /);
+			});
+		}
+
+		test('no queries at all is refused by both writers', () => {
+			for (const doc of ['', '// nothing here\n']) {
+				assert.match(live(doc) ?? '', /no queries/);
+				assert.match(file(doc) ?? '', /no queries/);
+			}
+		});
+
+		const missed: [string, string][] = [
+			['a query that lost its `shared`', 'shared A = 1;\nB = 2;\n'],
+			['a name we cannot read', 'shared A = 1;\nshared B C = 2;\n'],
+			['a name we cannot read, after a missing semicolon', 'shared A = 1\nshared B C = 2;\n'],
+			['the same name twice', 'shared A = 1;\nshared A = 2;\n'],
+		];
+		for (const [what, doc] of missed) {
+			test(`${what} stops a live sync, but not the writer that stores the text as it is`, () => {
+				assert.match(live(doc) ?? '', /^line 4: /);
+				assert.strictEqual(file(doc), undefined);
+			});
+		}
+
+		test('valid M that used to be missed is now read', () => {
+			assert.deepStrictEqual(names('shared A = 1;\n\nshared Umsätze = 2;\n'), ['A', 'Umsätze']);
+			assert.deepStrictEqual(names('shared A = 1;\nshared B\n = 2;\n'), ['A', 'B']);
+			assert.deepStrictEqual(names('shared A = 1; shared B = 2;\n'), ['A', 'B']);
+			assert.deepStrictEqual(names('[ Description = "x" ] shared A = 1;\n'), ['A']);
+		});
+
+		test('ordinary files are not refused', () => {
+			for (const doc of [
+				'shared A = 1;\n/*\nshared B = 2;\n*/\nshared C = 3;\n',          // commented out on purpose
+				'[ Description = "x" ]\nshared A = 1;\n',
+				'shared A = Record.FieldNames(#shared) & [shared];\n',
+				'shared A = 1\n\nshared B = 2;\n',
+			]) { assert.strictEqual(live(doc), undefined, doc); }
+			for (const name of ['simple_StudentResults.m', 'complex_FinalTable.m', 'binary_FinalTable.m']) {
+				assert.strictEqual(explainUnsafeSection(parseSection(fixture(name)), 'live'), undefined, name);
+			}
+		});
+
+		test('the line number matches the file on disk, not the text we parsed', () => {
+			const s = parseSection(H + 'shared A = "oops;\n');
+			assert.match(explainUnsafeSection(s, 'live', 4) ?? '', /^line 7: /);
 		});
 	});
 });

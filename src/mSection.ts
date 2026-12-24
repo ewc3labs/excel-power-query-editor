@@ -54,14 +54,42 @@ export interface MSection {
 	/** Text before the first `shared` binding - the `section` line and anything above it. */
 	header: string;
 	queries: MQuery[];
+	/**
+	 * Why this document must not be synced as it stands. Absent when every part was accounted for.
+	 *
+	 * PQ-37 made a query's ABSENCE from the document mean "delete it from the workbook", so a query
+	 * this scanner failed to see would be deleted. That is why not understanding has to be reported
+	 * rather than skipped over.
+	 */
+	problem?: SectionProblem;
+}
+
+export interface SectionProblem {
+	/**
+	 * `broken` - unfinished text (an unclosed string or comment). Not valid M for anybody.
+	 * `unrecognized` - text we could not account for. It may be valid M that this scanner does not
+	 * know, so only a write that acts on the PARSED queries has to refuse it.
+	 */
+	kind: 'broken' | 'unrecognized';
+	/** 1-based, within the text that was parsed. */
+	line: number;
+	message: string;
 }
 
 /**
  * `shared Foo =` / `shared #"Foo Bar" =`, matched only where the scanner says we are in code.
  *
- * Sticky, because it is tried at one position rather than searched for.
+ * Sticky, because it is tried at one position rather than searched for. M allows any Unicode letter
+ * in an unquoted name, so `shared Umsätze =` is ordinary and an ASCII-only pattern cannot see it.
  */
-const BINDING_AT = /shared[ \t]+(?:#"((?:[^"]|"")*)"|([A-Za-z_][\w.]*))[ \t]*=/y;
+const IDENTIFIER = String.raw`[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Cf}.]*`;
+const NAME = String.raw`(?:#"((?:[^"]|"")*)"|(${IDENTIFIER}))`;
+const BINDING_AT = new RegExp(String.raw`shared\s+${NAME}\s*=`, 'uy');
+/** The `section Section1;` line itself. */
+const SECTION_AT = new RegExp(String.raw`section(?:\s+${NAME})?\s*;`, 'uy');
+/** A line inside a string or comment that looks like the start of a query. */
+const HIDDEN_BINDING_AT = new RegExp(String.raw`[ \t]*shared\s+${NAME}\s*=`, 'uy');
+const PLAIN_NAME = new RegExp(`^${IDENTIFIER}$`, 'u');
 
 interface FoundBinding {
 	/** Start of the line the binding sits on, so leading indentation belongs to it. */
@@ -97,17 +125,34 @@ interface FoundBinding {
  * `#"quoted names"` are scanned as strings - they use the same `""` escape - so a `;` or the word
  * `shared` inside one cannot be mistaken for structure either.
  */
-function scanBindings(document: string): FoundBinding[] {
+function scanBindings(document: string): { found: FoundBinding[]; problem?: SectionProblem } {
 	const found: FoundBinding[] = [];
 	let state: 'code' | 'string' | 'line' | 'block' = 'code';
 	let lineStart = 0;
 	let onlyBlankSoFar = true;
 	let i = 0;
 
-	const closeSemi = (at: number): void => {
-		for (let k = found.length - 1; k >= 0; k--) {
-			if (found[k].semi === -1) { found[k].semi = at; return; }
+	// `open`: inside a binding's expression, which runs to the next `;` in code. Outside one, only
+	// blank space, comments, `[attributes]` and the section line belong - anything else is a query we
+	// are failing to read.
+	let open = false;
+	let depth = 0;
+	let sawSection = false;
+	let tokenStart = 0;
+	let nestedOpener = false;
+	let hidden = -1;
+
+	let problem: SectionProblem | undefined;
+	const lineOf = (at: number): number => document.slice(0, at).split('\n').length;
+	const report = (kind: SectionProblem['kind'], at: number, message: string): void => {
+		// First one wins, except that `broken` outranks `unrecognized`: it is refused by both writers.
+		if (problem === undefined || (problem.kind === 'unrecognized' && kind === 'broken')) {
+			problem = { kind, line: lineOf(at), message };
 		}
+	};
+	const matchAt = (re: RegExp, at: number): RegExpExecArray | null => {
+		re.lastIndex = at;
+		return re.exec(document);
 	};
 
 	while (i < document.length) {
@@ -116,59 +161,101 @@ function scanBindings(document: string): FoundBinding[] {
 
 		if (state === 'code') {
 			if (c === '\n') { lineStart = i + 1; onlyBlankSoFar = true; i++; continue; }
+			if (/\s/.test(c)) { i++; continue; }
 			if (c === '/' && next === '/') { state = 'line'; i += 2; continue; }
-			if (c === '/' && next === '*') { state = 'block'; i += 2; continue; }
-			if (c === '#' && next === '"') { state = 'string'; i += 2; continue; }
-			if (c === '"') { state = 'string'; i++; continue; }
-			if (c === ';') { closeSemi(i); onlyBlankSoFar = false; i++; continue; }
+			if (c === '/' && next === '*') {
+				state = 'block'; tokenStart = i; nestedOpener = false; hidden = -1; i += 2; continue;
+			}
 
-			// A binding only counts at the start of a line, which is how section documents are
-			// written and keeps `shared` inside an expression from being treated as structure.
-			if (onlyBlankSoFar && c !== ' ' && c !== '\t' && c !== '\r') {
-				BINDING_AT.lastIndex = i;
-				const m = BINDING_AT.exec(document);
-				if (m !== null && m.index === i) {
+			// A binding counts at the start of a line, or wherever a new one could begin - after the
+			// previous `;`. Anywhere else, `shared` belongs to an expression.
+			if (onlyBlankSoFar || (!open && depth === 0)) {
+				const m = matchAt(BINDING_AT, i);
+				if (m !== null) {
 					found.push({
-						start: lineStart,
+						// A second binding on one line starts where it starts, not at the line.
+						start: onlyBlankSoFar ? lineStart : i,
 						exprStart: i + m[0].length,
 						semi: -1,
 						// `""` is how a literal quote is escaped inside #"..."
 						name: m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2],
 						quoted: m[1] !== undefined
 					});
-					onlyBlankSoFar = false;
+					open = true; depth = 0; onlyBlankSoFar = false;
 					i += m[0].length;
 					continue;
 				}
 			}
-
-			if (c !== ' ' && c !== '\t' && c !== '\r') { onlyBlankSoFar = false; }
-			i++;
-			continue;
-		}
-
-		if (state === 'string') {
-			if (c === '"') {
-				if (next === '"') { i += 2; continue; }   // escaped quote, still inside
-				state = 'code';
+			if (!open && depth === 0 && !sawSection && found.length === 0) {
+				const m = matchAt(SECTION_AT, i);
+				if (m !== null) { sawSection = true; onlyBlankSoFar = false; i += m[0].length; continue; }
 			}
+			onlyBlankSoFar = false;
+
+			if (c === ';') {
+				if (open) { found[found.length - 1].semi = i; }
+				open = false; depth = 0; i++; continue;
+			}
+
+			// Outside an expression only an attribute may start. Inside one, a bare `shared` at the top
+			// level can only be the next query, written in a way the pattern above does not match.
+			if (!open && depth === 0 && c !== '[') {
+				report('unrecognized', i, 'there is text here that is not part of any query');
+			} else if (open && depth === 0 && c === 's' && /^shared\b/.test(document.slice(i, i + 7))
+				&& !/[\p{L}\p{Nd}_.#]/u.test(document[i - 1] ?? '')) {
+				report('unrecognized', i, 'a query starts here but could not be read');
+			}
+
+			if ((c === '#' && next === '"') || c === '"') {
+				state = 'string'; tokenStart = i; hidden = -1; i += c === '#' ? 2 : 1; continue;
+			}
+			if (c === '[' || c === '(' || c === '{') { depth++; }
+			if (c === ']' || c === ')' || c === '}') { depth = Math.max(0, depth - 1); }
 			i++;
 			continue;
 		}
 
-		if (state === 'line') {
-			if (c === '\n') { state = 'code'; lineStart = i + 1; onlyBlankSoFar = true; }
-			i++;
-			continue;
+		if (c === '\n') {
+			lineStart = i + 1;
+			if (state === 'line') { state = 'code'; onlyBlankSoFar = true; i++; continue; }
+			if (hidden < 0 && matchAt(HIDDEN_BINDING_AT, i + 1) !== null) { hidden = i + 1; }
 		}
 
-		// block comment - M's block comments do not nest
-		if (c === '*' && next === '/') { state = 'code'; i += 2; continue; }
-		if (c === '\n') { lineStart = i + 1; }
+		if (state === 'string' && c === '"') {
+			if (next === '"') { i += 2; continue; }   // escaped quote, still inside
+			state = 'code';
+			// A missing quote pairs up with the next one it meets and can balance again before the end
+			// of the document. What gives it away is a query sitting inside the "string".
+			if (hidden >= 0) {
+				report('broken', tokenStart, 'the text that opens here runs over the query below it - '
+					+ 'a closing quote (") is probably missing');
+			}
+		} else if (state === 'block') {
+			if (c === '/' && next === '*') { nestedOpener = true; i += 2; continue; }
+			if (c === '*' && next === '/') {      // M's block comments do not nest
+				state = 'code'; i += 2;
+				// Commenting a query out is ordinary and must keep working. Two openers around it is an
+				// unclosed comment that borrowed a later one's ending.
+				if (hidden >= 0 && nestedOpener) {
+					report('broken', tokenStart, 'the comment that opens here runs over the query below '
+						+ 'it - a closing */ is probably missing');
+				}
+				continue;
+			}
+		}
 		i++;
 	}
 
-	return found;
+	if (state === 'string') { report('broken', tokenStart, 'the text that opens here is never closed with a "'); }
+	if (state === 'block') { report('broken', tokenStart, 'the comment that opens here is never closed with */'); }
+
+	const seen = new Set<string>();
+	for (const b of found) {
+		if (seen.has(b.name)) { report('unrecognized', b.start, `"${b.name}" is defined more than once`); }
+		seen.add(b.name);
+	}
+
+	return { found, problem };
 }
 
 /**
@@ -178,9 +265,9 @@ function scanBindings(document: string): FoundBinding[] {
  * an empty or unrecognized document - the caller decides whether that is an error.
  */
 export function parseSection(document: string): MSection {
-	const found = scanBindings(document);
+	const { found, problem } = scanBindings(document);
 	if (found.length === 0) {
-		return { header: document, queries: [] };
+		return { header: document, queries: [], problem };
 	}
 
 	const queries: MQuery[] = [];
@@ -203,12 +290,38 @@ export function parseSection(document: string): MSection {
 		});
 	}
 
-	return { header: document.slice(0, found[0].start), queries };
+	return { header: document.slice(0, found[0].start), queries, problem };
+}
+
+/**
+ * Should a sync of this document be refused, and why? `undefined` means go ahead.
+ *
+ * NO QUERIES is refused for both writers. Under full replace it means "empty the workbook", and a
+ * blank or truncated file is a far likelier explanation than somebody wanting that.
+ *
+ * `unrecognized` is refused only for a live write. That one acts on the queries we PARSED, so one we
+ * missed gets deleted. The on-disk writer stores the document's text as it is, so a gap in our
+ * understanding costs nothing there - and refusing would break files that sync fine today.
+ */
+export function explainUnsafeSection(
+	section: MSection,
+	target: 'live' | 'file',
+	/** Lines stripped from the top of the user's file, so the number matches their editor. */
+	linesAbove = 0
+): string | undefined {
+	const p = section.problem;
+	if (p !== undefined && (p.kind === 'broken' || target === 'live')) {
+		return `line ${p.line + linesAbove}: ${p.message}`;
+	}
+	if (section.queries.length === 0) {
+		return 'it contains no queries, and syncing it would remove every query from the workbook';
+	}
+	return undefined;
 }
 
 /** Quote a name back the way M requires it. */
 export function formatName(name: string, quoted: boolean): string {
-	const needsQuoting = quoted || !/^[A-Za-z_][\w.]*$/.test(name);
+	const needsQuoting = quoted || !PLAIN_NAME.test(name);
 	return needsQuoting ? `#"${name.replace(/"/g, '""')}"` : name;
 }
 
@@ -251,17 +364,28 @@ export interface QueryDiff {
 	update: MQuery[];
 	/** In the document but not the workbook - the user added a query. */
 	add: MQuery[];
-	/** In the workbook but not the document. NEVER acted on automatically. */
+	/** In the workbook but not the document - PQ-37: these are DELETED. */
 	missingFromDocument: string[];
 }
 
 /**
  * Work out what a live sync would have to do.
  *
- * `missingFromDocument` is reported and never actioned. A query in the workbook with no matching
- * binding might mean the user deleted it in the editor - or that they are syncing a document
- * extracted before that query existed. Deleting somebody's query on a guess is not a trade this
- * project makes; the caller surfaces it and lets a human decide.
+ * `missingFromDocument` is **deleted** (PQ-37, 2026-11-17). The `.m` file is the queries in the
+ * workbook, so a query the file does not contain is not wanted.
+ *
+ * This reversed an earlier decision, and the reasoning is worth keeping. The old comment here read
+ * *"deleting somebody's query on a guess is not a trade this project makes"* - which sounds right
+ * until you notice the closed-file path has deleted exactly these queries since 0.5.1, by rewriting
+ * the whole DataMashup part, across 5,527 installs and with no report of lost work. So the restraint
+ * was not protecting anyone; it was making the result depend on whether Excel happened to have the
+ * workbook open, which nobody chose and nobody could have predicted.
+ *
+ * `PQ-22`-`PQ-27` proposed a `// Queries:` manifest so a document could declare itself partial.
+ * Retired: the only feature 6,000 users have asked for is live sync, not à la carte selection.
+ *
+ * The caller still names every deletion in the log and the completion message - the file being
+ * authoritative is a contract, not a licence to be quiet about it.
  */
 export function diffQueries(document: MSection, workbookQueryNames: string[]): QueryDiff {
 	const inWorkbook = new Set(workbookQueryNames);

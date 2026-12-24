@@ -75,6 +75,33 @@ extension keeps loading that copy from disk while the current symbols arrive thr
 file on disk never updates again, so it can only drift. Removing the setting entry is the part worth
 doing; the folder itself is harmless once nothing points at it.
 
+### The error on every reload
+
+**If you deleted the folder but the setting still names it, Power Query reports an error every time
+the window loads:**
+
+```text
+EntryNotFound (FileSystemError): Error: ENOENT: no such file or directory,
+stat 'c:\your-project\.vscode\excel-pq-symbols'
+```
+
+Nothing is broken — the symbols still arrive through the API — but the message returns forever,
+because nothing ever removed the entry. **This was our fault:** the notice showed you the folder,
+which invited deleting it, and offered nothing for the setting that still pointed there.
+
+The notice now offers **Remove the Setting**, and in this state it is unambiguously safe: the folder
+is already gone, so taking a dead path out of a list cannot lose anything. Any other entries you
+have configured are left alone, and if the list ends up empty the setting is unset rather than left
+as `[]`.
+
+**It checks every scope**, which matters more than it sounds. In a multi-root workspace the same
+entry can sit in each folder's `.vscode/settings.json` *and* in the `.code-workspace` file, and only
+the nearest one is visible to an ordinary settings read. Removing one and reloading looks exactly
+like the fix not working. The notice reports which scopes it changed, so a partial job is visible.
+
+If you would rather do it by hand, search your settings files for `excel-pq-symbols` and remove that
+one array entry — there may be more than one file.
+
 ## If the symbols stop appearing
 
 They are handed to the Power Query extension through `addLibrarySymbols`, a method described in

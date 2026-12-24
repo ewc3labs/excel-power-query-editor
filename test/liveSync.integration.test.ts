@@ -5,7 +5,8 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import * as vscode from 'vscode';
 import { getLiveStatus, writeLive, isLiveSyncSupported } from '../src/excelLive';
-import { parseSection, buildSection, detectEol } from '../src/mSection';
+import { parseSection, buildSection } from '../src/mSection';
+import { initTestConfig, cleanupTestConfig, testConfigUpdate } from './testUtils';
 
 /**
  * The acid test for the two-tailed write: drive a real Excel, through the real helper.
@@ -48,6 +49,13 @@ function psQuote(value: string): string {
 }
 
 suite('Live sync against a real Excel', function () {
+	/** Run a script with `$book` bound to the workbook this suite opened. */
+	const excel = (script: string): string => psScript(`
+		$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'
+		Add-Type -TypeDefinition (Get-Content -Raw ${psQuote(path.join(extensionPath, 'resources', 'live-sync', 'RunningObjects.cs.txt'))})
+		$book = [RunningObjects]::Get(${psQuote(workbook)})
+		${script}`);
+
 	// Excel is slow to start and slower to quit.
 	this.timeout(180_000);
 
@@ -211,20 +219,128 @@ suite('Live sync against a real Excel', function () {
 		);
 		assert.strictEqual(written.ok, true, JSON.stringify(written));
 
-		// Read the expression back out of Excel and rebuild the document around it.
-		const readBack = ps(
-			`Add-Type -TypeDefinition (Get-Content -Raw '${path.join(extensionPath, 'resources', 'live-sync', 'RunningObjects.cs.txt')}');` +
-			`$wb = [RunningObjects]::Get('${workbook}');` +
-			`$wb.Queries.Item('StudentResults').Formula`
-		);
+		// Read it back as base64, so no console, pipe or trim can touch the line endings. The old
+		// version rewrote them to CRLF before comparing, which passed only while the fixture was CRLF.
+		const readBack = Buffer.from(excel(
+			"[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($book.Queries.Item('StudentResults').Formula))"
+		), 'base64').toString('utf8');
 
 		const rebuilt = buildSection(
-			{ header: parsed.header, queries: [{ ...parsed.queries[0], expression: readBack.replace(/\r?\n/g, '\r\n') }] },
-			detectEol(source)
-		);
+			{ header: parsed.header, queries: [{ ...parsed.queries[0], expression: readBack }] });
 
 		assert.strictEqual(rebuilt, source,
 			'a document written through Excel and read back must be byte-identical');
+	});
+
+	/*
+	 * PQ-37, against a real workbook. The tests in excelLive.test.ts read the helper's source; these
+	 * are the ones that show what it does.
+	 */
+	suite('PQ-37: full replace', () => {
+		const M = 'let Source = #table({"a"},{{1},{2}}) in Source';
+		const queries = async () => (await getLiveStatus(workbook, extensionPath)).queries.slice().sort();
+		const add = (...names: string[]) => excel(names.map(n =>
+			`$null = $book.Queries.Add(${psQuote(n)}, ${psQuote(M)})`).join('\n'));
+		const keep = [{ name: 'StudentResults', formula: M }];
+
+		test('queries missing from the file are deleted, whatever they were loaded to', async () => {
+			add('OnlyConnection', 'InTable', 'InModel');
+			excel(`
+				$ws = $book.Worksheets.Add()
+				$c = 'OLEDB;Provider=Microsoft.Mashup.OleDb.1;Data Source=$Workbook$;Location=InTable;Extended Properties=""'
+				$lo = $ws.ListObjects.Add(0, $c, $null, 1, $ws.Range('A1'))
+				$lo.QueryTable.CommandType = 2
+				$lo.QueryTable.CommandText = 'SELECT * FROM [InTable]'
+				$null = $lo.QueryTable.Refresh($false)
+				$c = 'OLEDB;Provider=Microsoft.Mashup.OleDb.1;Data Source=$Workbook$;Location=InModel;Extended Properties=""'
+				$null = $book.Connections.Add2('Query - InModel', '', $c, '"InModel"', 6, $true, $false)
+			`);
+			assert.strictEqual(excel('$book.Model.ModelTables.Count'), '1', 'the setup must really use the data model');
+
+			const result = await writeLive(workbook, keep, extensionPath);
+			assert.strictEqual(result.ok, true, JSON.stringify(result));
+			assert.deepStrictEqual(result.removed.slice().sort(), ['InModel', 'InTable', 'OnlyConnection']);
+			assert.deepStrictEqual(await queries(), ['StudentResults']);
+		});
+
+		test('nothing is deleted when a write failed, so a bad rename cannot lose the query', async () => {
+			add('OldName');
+			const result = await writeLive(workbook,
+				[...keep, { name: 'x'.repeat(300), formula: M }], extensionPath);
+			assert.strictEqual(result.ok, false, 'Excel must reject the new name for this to test anything');
+			assert.deepStrictEqual(result.removed, []);
+			assert.deepStrictEqual(await queries(), ['OldName', 'StudentResults']);
+		});
+
+		suite('through the Sync command', () => {
+			const mFile = `${workbook}_PowerQuery.m`;
+			const sync = async (body: string) => {
+				fs.writeFileSync(mFile, `// header line\n\nsection Section1;\n\n${body}`);
+				await vscode.commands.executeCommand(
+					'excel-power-query-editor.syncToExcel', vscode.Uri.file(mFile));
+			};
+			setup(async () => {
+				initTestConfig();
+				await testConfigUpdate('sync.liveWhenOpen', true);
+				await testConfigUpdate('sync.requireSavedWorkbook', false);
+				await testConfigUpdate('backup.autoBackupBeforeSync', false);
+			});
+			teardown(() => cleanupTestConfig());
+
+			test('an unclosed quote deletes nothing', async () => {
+				const before = await queries();
+				assert.ok(before.includes('OldName'), 'there must be something to lose');
+				await sync(`shared StudentResults = "oops;\n\nshared OldName = ${M};\n`);
+				assert.deepStrictEqual(await queries(), before);
+			});
+
+			test('a file with no queries deletes nothing', async () => {
+				const before = await queries();
+				await sync('');
+				assert.deepStrictEqual(await queries(), before);
+			});
+
+			test('unsaved work is protected even with watch.checkExcelWriteable off', async () => {
+				await testConfigUpdate('sync.requireSavedWorkbook', true);
+				await testConfigUpdate('watch.checkExcelWriteable', false);
+				const before = await queries();
+				assert.strictEqual((await getLiveStatus(workbook, extensionPath)).saved, false,
+					'the workbook must be unsaved for this to test anything');
+				await sync(`shared StudentResults = ${M};\n`);
+				assert.deepStrictEqual(await queries(), before);
+			});
+
+			// Separately, never one of each in the same sync: a stale list with the right NUMBER of
+			// queries is one Excel copes with, so removing one and adding one passes against the bug.
+			const syncClosed = async (what: string, names: string[]) => {
+				const closed = path.join(workdir, `closed-${what}.xlsx`);
+				assert.deepStrictEqual(await queries(), ['OldName', 'StudentResults']);
+				excel(`$book.SaveCopyAs(${psQuote(closed)})`);
+				fs.writeFileSync(`${closed}_PowerQuery.m`, 'section Section1;\n\n'
+					+ names.map(n => `shared #"${n}" = ${M};\n`).join('\n'));
+				await vscode.commands.executeCommand('excel-power-query-editor.syncToExcel',
+					vscode.Uri.file(`${closed}_PowerQuery.m`));
+				// Formulas as well as names: when Excel cannot read the list it still counts the
+				// queries, but every one comes back blank.
+				const left = excel(`
+					$twin = $book.Application.Workbooks.Open(${psQuote(closed)})
+					try { $out = @($twin.Queries | ForEach-Object { "$($_.Name)=$($_.Formula)" }) -join '|' }
+					finally { $twin.Close($false) }
+					$out`);
+				assert.deepStrictEqual(left.split('|').sort(), names.map(n => `${n}=${M}`).sort());
+			};
+			test('PQ-40: Excel can read a closed workbook after a query was removed', () =>
+				syncClosed('removed', ['StudentResults']));
+			test('PQ-40: Excel can read a closed workbook after a query was added', () =>
+				syncClosed('added', ['StudentResults', 'OldName', 'New (1) & Co']));
+
+			test('a good file removes what it does not contain, and leaves the FILE alone', async () => {
+				const before = fs.statSync(workbook).mtimeMs;
+				await sync(`shared StudentResults = ${M};\n`);
+				assert.deepStrictEqual(await queries(), ['StudentResults']);
+				assert.strictEqual(fs.statSync(workbook).mtimeMs, before);
+			});
+		});
 	});
 
 	test('live sync is only offered where it can work', () => {

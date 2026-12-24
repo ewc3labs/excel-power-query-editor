@@ -396,6 +396,24 @@ suite('Integration Tests', () => {
 			}
 		});
 
+		test('PQ-37: a .m file with no queries, or an unclosed quote, leaves a closed workbook untouched', async () => {
+			const book = path.join(tempDir, 'unsafe_closed.xlsx');
+			fs.copyFileSync(path.join(fixturesDir, 'simple.xlsx'), book);
+			const before = fs.readFileSync(book);
+			const mFile = `${book}_PowerQuery.m`;
+			for (const body of ['', 'shared StudentResults = "oops;\n']) {
+				fs.writeFileSync(mFile, `section Section1;\n\n${body}`);
+				await vscode.commands.executeCommand(
+					'excel-power-query-editor.syncToExcel', vscode.Uri.file(mFile));
+				assert.ok(fs.readFileSync(book).equals(before), `workbook changed for body: ${JSON.stringify(body)}`);
+			}
+			// And the same command does write a good file, or the check above proves nothing.
+			fs.writeFileSync(mFile, 'section Section1;\n\nshared StudentResults = 1;\n');
+			await vscode.commands.executeCommand(
+				'excel-power-query-editor.syncToExcel', vscode.Uri.file(mFile));
+			assert.ok(!fs.readFileSync(book).equals(before), 'a good file must sync');
+		});
+
 		test('Handle non-existent file', async () => {
 			const nonExistentFile = path.join(tempDir, 'does-not-exist.xlsx');
 			const uri = vscode.Uri.file(nonExistentFile);

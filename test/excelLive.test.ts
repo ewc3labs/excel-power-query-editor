@@ -55,6 +55,10 @@ suite('Live sync', function () {
 		assert.strictEqual(result.ok, true);
 		assert.deepStrictEqual(result.updated, []);
 		assert.deepStrictEqual(result.added, []);
+		// PQ-37: an empty payload must never come back claiming it removed anything. This is the
+		// short-circuit path that does not reach the helper at all, so it is the one place the
+		// helper's own refusal guard cannot cover.
+		assert.deepStrictEqual(result.removed, []);
 	});
 
 	test('a write to a workbook nobody has open reports open=false, and never throws', async () => {
@@ -369,5 +373,119 @@ suite('Mapped network drives', function () {
 		const line = (p: string) => out.split(/\r?\n/).find((l) => l.startsWith(p + '='));
 		assert.strictEqual(line('EmptyRot'), 'EmptyRot={"registered":[]}', `an empty table is evidence and must stay []: ${out}`);
 		assert.strictEqual(line('FailedRot'), 'FailedRot={"registered":null}', `a failed read is no evidence and must stay absent: ${out}`);
+	});
+});
+
+/*
+ * PQ-37 - full replace on both write paths.
+ *
+ * The .m file is the queries in the workbook, so a query the file does not contain is DELETED.
+ * This reversed the earlier 'report, never delete' behavior, which existed only on the live path
+ * and made the outcome depend on whether Excel happened to have the workbook open.
+ *
+ * Deleting through COM needs a real Excel with a real workbook, which no CI runner has. So these
+ * assert the SHAPE of the fix - the contract and the guard - the same way the UTF-8 tests above do.
+ * The mechanism itself is proven on the bench, and the slice records where.
+ */
+suite('PQ-37: the .m file is authoritative', function () {
+	const helper = path.join(__dirname, '..', '..', 'resources', 'live-sync', 'excel-live-sync.ps1');
+	const src = () => fs.readFileSync(helper, 'utf8');
+
+	test('the helper deletes workbook queries the payload does not contain', () => {
+		const s = src();
+		assert.ok(/\.Delete\(\)/.test(s), 'there must be a Delete call - without one nothing is removed');
+		assert.ok(/\$removed\s*\+=/.test(s), 'every deletion must be recorded so the caller can name it');
+		assert.ok(/removed\s*=\s*\$removed/.test(s), 'the removed list must come back in the response');
+	});
+
+	test('an empty payload is REFUSED, not treated as delete-everything', () => {
+		// The hazard: a truncated or unparseable .m file yields zero queries, and full replace would
+		// then mean 'empty the workbook'. That is never what a user meant by saving a file.
+		const s = src();
+		assert.ok(
+			/\$wanted\.Count\s*-eq\s*0/.test(s),
+			'the helper must branch on an empty payload before it deletes anything'
+		);
+		assert.ok(
+			/Refusing to delete all/.test(s),
+			'the refusal must say what it refused, or it looks like a sync that did nothing'
+		);
+	});
+
+	test('deletion happens after the writes, so a failed delete cannot lose a good edit', () => {
+		const s = src();
+		const addIdx = s.indexOf('$book.Queries.Add(');
+		const delIdx = s.indexOf('.Delete()');
+		assert.ok(addIdx > -1 && delIdx > -1, 'both operations must exist to compare their order');
+		assert.ok(delIdx > addIdx, 'deletes must run after updates and adds');
+	});
+
+	test('a delete that fails is a FAILURE, not a note', () => {
+		// A query loaded to a table or the data model may refuse to delete. That leaves the workbook
+		// disagreeing with the file, which is precisely the contract this slice exists to hold - so it
+		// must turn ok=false rather than be logged and shrugged off.
+		const s = src();
+		assert.ok(
+			/Could not delete/.test(s) && /\$failures\s*\+=[\s\S]{0,400}Could not delete/.test(s),
+			'a failed delete must land in $failures, which is what clears ok'
+		);
+	});
+
+	test('a malformed response degrades to no removals rather than undefined', () => {
+		// The parse must not hand a caller `undefined` where it will read .length - the completion
+		// message does exactly that.
+		const ts = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'excelLive.ts'), 'utf8');
+		assert.ok(
+			/removed:\s*Array\.isArray\(r\.removed\)/.test(ts),
+			'removed must be array-checked on the way in, like every other list in the response'
+		);
+	});
+});
+
+suite('PQ-38: finding workbooks in a synced OneDrive folder (#11)', function () {
+	this.timeout(30_000);
+
+	test('each kind of sync root maps to the URL Excel registers', async function () {
+		if (process.platform !== 'win32') { this.skip(); return; }
+
+		// Runs the shipped functions, lifted out of the helper by name, against sync roots copied from a
+		// real machine that has both accounts (ids replaced).
+		const src = fs.readFileSync(
+			path.join(__dirname, '..', '..', 'resources', 'live-sync', 'excel-live-sync.ps1'), 'utf8');
+		const fn = (name: string) => {
+			const body = new RegExp(`^function ${name} \\{[\\s\\S]*?^\\}`, 'm').exec(src);
+			assert.ok(body, `${name} is no longer in the helper`);
+			return body[0];
+		};
+		const CID = '0123456789abcdef';
+		const GUID = '11111111-2222-3333-4444-555555555555';
+		const biz = 'https://contoso-my.sharepoint.com/personal/me_contoso_com/Documents';
+		const root = (mount: string, url: string, cid: string) =>
+			`[pscustomobject]@{ Mount = '${mount}'; Url = (Get-SyncRootUrl -UrlNamespace '${url}' -Cid '${cid}') }`;
+		const cases: [string, string][] = [
+			['D:\\OneDrive\\Folder\\Book.xlsm', `https://d.docs.live.net/${CID}/Folder/Book.xlsm`],
+			// Business records LibraryType "personal" and a CID too, and must NOT get it appended.
+			['D:\\OneDrive - Contoso\\Book.xlsx', `${biz}/Book.xlsx`],
+			['D:\\OneDrive - Contoso\\Team\\Book.xlsx', 'https://contoso.sharepoint.com/sites/t/Shared Documents/Book.xlsx'],
+			// "D:\OneDrive" is a prefix of this path and is not its parent folder.
+			['D:\\OneDrive - Old Job\\Book.xlsx', ''],
+			['C:\\Users\\me\\Book.xlsx', ''],
+		];
+		const script = [
+			fn('Get-SyncRootUrl'), fn('ConvertTo-CloudUrl'),
+			'$roots = @(',
+			root('D:\\OneDrive - Contoso\\Team', 'https://contoso.sharepoint.com/sites/t/Shared Documents/', ''),
+			root('D:\\OneDrive - Contoso', biz + '/', GUID),
+			root('D:\\OneDrive', 'https://d.docs.live.net', CID),
+			')',
+			...cases.map(([p]) => `Write-Output ('=' + (ConvertTo-CloudUrl -LocalPath '${p}' -Roots $roots))`),
+			`Write-Output ('=' + (Get-SyncRootUrl -UrlNamespace 'https://d.docs.live.net/${CID}' -Cid '${CID}'))`,
+		].join('\n');
+		const out: string = await new Promise((resolve, reject) => {
+			execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+				{ windowsHide: true }, (err, stdout, stderr) => (err ? reject(new Error(stderr || String(err))) : resolve(stdout)));
+		});
+		const got = out.split(/\r?\n/).filter(l => l.startsWith('=')).map(l => l.slice(1));
+		assert.deepStrictEqual(got, [...cases.map(c => c[1]), `https://d.docs.live.net/${CID}`]);
 	});
 });
