@@ -861,6 +861,7 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 				//
 				// Saving on their behalf is not ours to do - it would commit changes they may still have
 				// been deciding about. Say what is in the way and let them choose.
+				if (refuseBusyExcel(excelFile, probe.reason)) { return { status: 'aborted' }; }
 				if (refuseUnsavedWorkbook(excelFile, probe, config)) { return { status: 'aborted' }; }
 				if (probe.open && probe.saved === false) {
 					log('Workbook has unsaved changes and sync.requireSavedWorkbook is off - '
@@ -983,6 +984,7 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 					'syncToExcel', 'warn');
 			} else {
 				liveStatus = await getLiveStatus(excelFile, liveExtensionPath);
+				if (refuseBusyExcel(excelFile, liveStatus.reason)) { return { status: 'aborted' }; }
 			}
 		}
 		if (liveStatus?.available && liveStatus.open) {
@@ -1048,6 +1050,7 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 				backUp();
 				const result = await writeLive(excelFile, payload, liveExtensionPath);
 
+				if (refuseBusyExcel(excelFile, result.reason)) { return { status: 'aborted' }; }
 				if (!result.ok && result.reason) {
 					throw new Error(`Live sync failed: ${result.reason}`);
 				}
@@ -2527,7 +2530,16 @@ async function debouncedSyncToExcel(mFile: string): Promise<void> {
 	log(`Sync debounced for ${path.basename(mFile)} (${debounceMs}ms)`, 'debouncedSyncToExcel', 'verbose');
 }
 
-// Check if Excel file is writable (not locked)
+/** Refuse, and say so, when Excel is not taking requests: a cell being edited, or a dialog open. */
+function refuseBusyExcel(excelFile: string, reason: string | undefined): boolean {
+	if (reason !== 'excel-busy') { return false; }
+	const message = `Not synced - Excel is busy with ${path.basename(excelFile)}. If you are typing in a cell, `
+		+ 'press Enter or Esc; if a dialog is open, close it. Then sync again. The workbook was not changed.';
+	log(message, 'syncToExcel', 'warn');
+	vscode.window.showWarningMessage(message);
+	return true;
+}
+
 /** Refuse, and say so, when the open workbook holds edits no file has a copy of. */
 function refuseUnsavedWorkbook(
 	excelFile: string,
@@ -2545,6 +2557,7 @@ function refuseUnsavedWorkbook(
 	return true;
 }
 
+// Check if Excel file is writable (not locked)
 async function isExcelFileWritable(excelFile: string): Promise<boolean> {
 	const config = getConfig();
 	const checkWriteable = config.get<boolean>('watch.checkExcelWriteable', true);

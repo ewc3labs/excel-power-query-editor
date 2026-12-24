@@ -435,6 +435,28 @@ suite('PQ-37: the .m file is authoritative', function () {
 		assert.deepStrictEqual(some, { deleted: ['B', 'Keys'], removed: ['B', 'Keys'], failures: [] });
 	});
 
+	test('a busy Excel is retried, and any other error is not', async function () {
+		if (process.platform !== 'win32') { this.skip(); return; }
+		// Runs the shipped retry. It had never worked: comparing the error code threw an error itself.
+		const s = src();
+		const start = s.indexOf('$script:BusyHResults =');
+		const end = s.indexOf('# POWERSHELL HIDES', start);
+		assert.ok(start > 0 && end > start, 'the retry moved - update this test to follow it');
+		const script = [
+			s.slice(start, end),
+			'function Start-Sleep { }',
+			'function Try-It($hr, $times) { $script:calls = 0; try { $r = Invoke-WithRetry { $script:calls++; '
+				+ 'if ($script:calls -le $times) { [Runtime.InteropServices.Marshal]::ThrowExceptionForHR($hr) }; "ok" } } '
+				+ 'catch { $r = "failed" }; "$r/$script:calls" }',
+			"'OUT:' + ((Try-It 0x80010001 2), (Try-It 0x8001010A 99), (Try-It 0x80004005 1) -join ' ')"
+		].join('\n');
+		const out: string = await new Promise((resolve, reject) => {
+			execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+				{ windowsHide: true }, (err, stdout, stderr) => (err ? reject(new Error(stderr || String(err))) : resolve(stdout)));
+		});
+		assert.strictEqual(out.split(/\r?\n/).find(l => l.startsWith('OUT:')), 'OUT:ok/3 failed/5 failed/1');
+	});
+
 	test('deletion happens after the writes, so a failed delete cannot lose a good edit', () => {
 		const s = src();
 		const addIdx = s.indexOf('$book.Queries.Add(');

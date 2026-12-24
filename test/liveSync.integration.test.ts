@@ -102,7 +102,9 @@ suite('Live sync against a real Excel', function () {
 
 		// Open it the way a user does, then wait for Excel to register it in the ROT. -PassThru returns
 		// the EXCEL process itself (measured 2026-09-14), which is how teardown knows what is ours.
-		excelPid = Number(ps(`(Start-Process ${psQuote(workbook)} -PassThru).Id`)) || 0;
+		// Minimized, because a window that takes focus takes your typing with it, and a cell being
+		// edited makes Excel reject every call. That failed nine tests on 2026-12-24.
+		excelPid = Number(ps(`(Start-Process ${psQuote(workbook)} -PassThru -WindowStyle Minimized).Id`)) || 0;
 		if (!excelPid) { throw new Error('Start-Process did not report the Excel process it launched'); }
 		const deadline = Date.now() + 90_000;
 		while (Date.now() < deadline) {

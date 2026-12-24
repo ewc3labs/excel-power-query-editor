@@ -116,7 +116,7 @@ const RUNS_OVER = {
 	comment: 'the comment that opens here runs over the query below it - a closing */ is probably missing'
 };
 
-const ESCAPES: Record<string, string> = { cr: '\r', lf: '\n', tab: '\t', '#': '#' };
+const ESCAPES = new Map([['cr', '\r'], ['lf', '\n'], ['tab', '\t'], ['#', '#']]);
 
 /**
  * The name Excel knows a query by. Undefined when a `#(...)` escape is not one M defines.
@@ -127,13 +127,15 @@ const ESCAPES: Record<string, string> = { cr: '\r', lf: '\n', tab: '\t', '#': '#
 function nameFrom(m: RegExpExecArray): string | undefined {
 	if (m[1] === undefined) { return m[2]; }
 	let ok = true;
-	const name = m[1].replace(/""/g, '"').replace(/#\(([^)]*)\)?/g, (_, list: string) =>
-		list.split(',').map(e => {
-			const code = /^(?:[0-9a-f]{4}|[0-9a-f]{8})$/i.test(e.trim()) ? parseInt(e, 16) : NaN;
-			const char = ESCAPES[e.trim()] ?? (code <= 0x10FFFF ? String.fromCodePoint(code) : undefined);
+	const name = m[1].replace(/""/g, '"').replace(/#\(([^)]*)(\)?)/g, (_, list: string, close: string) => {
+		if (!close) { ok = false; }
+		return list.split(',').map(e => {
+			const code = /^(?:[0-9a-f]{4}|[0-9a-f]{8})$/i.test(e) ? parseInt(e, 16) : NaN;
+			const char = ESCAPES.get(e) ?? (code <= 0x10FFFF ? String.fromCodePoint(code) : undefined);
 			if (char === undefined) { ok = false; }
 			return char ?? '';
-		}).join(''));
+		}).join('');
+	});
 	return ok ? name : undefined;
 }
 

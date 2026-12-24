@@ -38,6 +38,9 @@ All notable changes to the "excel-power-query-editor" extension will be document
   unclosed quote or comment, is refused with the line number, open workbook or closed. So is stray text
   or a duplicate name, which left every query in a closed workbook blank. Live sync deletes nothing if
   any query failed to write.
+- **Live sync says so when Excel is busy.** While you were typing in a cell or had a dialog open, it
+  could report unsaved changes that were not there. It now retries, then asks you to finish and sync
+  again.
 - **A sync that is refused no longer takes a backup.** Under watch, each one could push a good backup
   out of the retention limit.
 - **Live sync reads query names with letters such as `ä` or `é` when they are not quoted.** It used

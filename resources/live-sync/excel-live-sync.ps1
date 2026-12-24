@@ -95,10 +95,25 @@ function Invoke-WithRetry {
                 if ($ex -is [System.Runtime.InteropServices.COMException]) { $hr = $ex.HResult }
                 $ex = $ex.InnerException
             }
-            $busy = $hr -ne $null -and ($script:BusyHResults -contains ([uint32]$hr))
+            # Both sides are Int32. Casting to uint32 threw on every negative HRESULT, which is all of
+            # them, so until 0.7.4 this retry never once ran.
+            $busy = $hr -ne $null -and ($script:BusyHResults -contains $hr)
             if (-not $busy -or $__retryAttempt -eq $Attempts) { throw }
             Start-Sleep -Milliseconds (150 * $__retryAttempt)   # 150, 300, 450, 600 - Excel dialogs are brief
         }
+    }
+}
+
+# POWERSHELL HIDES "BUSY". `$book.Queries` on an Excel that rejects the call is $null, not an error, so
+# nothing retried and an open workbook looked like one with no queries and unsaved changes. Measured
+# with a cell in edit mode. InvokeMember is the same read with the error left in.
+function Assert-Answering($book) {
+    try {
+        $null = Invoke-WithRetry {
+            [System.__ComObject].InvokeMember('Name', [Reflection.BindingFlags]::GetProperty, $null, $book, $null)
+        }
+    } catch {
+        Fail 'excel-busy' $_.Exception.Message
     }
 }
 
@@ -309,6 +324,8 @@ if ($null -eq $book) {
     }
 }
 
+Assert-Answering $book
+
 # A ROT entry under a workbook path should be a Workbook, but a hostile or unexpected registration
 # should not turn into a confusing COM error three lines later.
 try {
@@ -322,6 +339,7 @@ if ($Action -eq 'status') {
     try {
         $names = @()
         $count = Invoke-WithRetry { $book.Queries.Count }
+        if ($null -eq $count) { Fail 'excel-busy' 'Excel stopped answering.' }
         for ($i = 1; $i -le $count; $i++) {
             $names += (Invoke-WithRetry { $book.Queries.Item($i).Name })
         }
@@ -380,6 +398,7 @@ try {
 $existing = @{}
 try {
     $count = Invoke-WithRetry { $book.Queries.Count }
+    if ($null -eq $count) { Fail 'excel-busy' 'Excel stopped answering.' }
     for ($i = 1; $i -le $count; $i++) {
         $q = Invoke-WithRetry { $book.Queries.Item($i) }
         $existing[$q.Name] = $q

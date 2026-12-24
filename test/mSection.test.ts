@@ -305,7 +305,7 @@ suite('M section documents', () => {
 				names('shared #"A#(0020)B" = 1;\nshared #"Hash#(#)(x)" = 2;\nshared #"Q""q#(tab,00000041)" = 3;\n'),
 				['A B', 'Hash#(x)', 'Q"q\tA']);
 			assert.strictEqual(formatName('Hash#(x)', true), '#"Hash#(#)(x)"');
-			for (const bad of ['A#(zz)', 'A#(20)', 'A#(FFFFFFFF)', 'A#(']) {
+			for (const bad of ['A#(zz)', 'A#(20)', 'A#(FFFFFFFF)', 'A#(', 'A#(0020', 'A#( 0020 )', 'A#(constructor)']) {
 				assert.match(live(`shared #"${bad}" = 1;\n`) ?? '', /^line 3: .*escape/, bad);
 			}
 		});

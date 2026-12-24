@@ -61,8 +61,9 @@ Measured rather than assumed:
   and the same split that stops you copying between two open workbooks.
 - **OneDrive and SharePoint.** A synced workbook is registered by Excel under its cloud URL rather
   than the local path you see, and matching accounts for that.
-- **Excel being busy.** Modal dialogs, recalculation and cell-edit mode all cause COM calls to fail.
-  Those are transient and are retried rather than reported as errors.
+- **Excel being busy.** While you are typing in a cell, or a dialog is open, Excel refuses every
+  request. We retry for about a second and a half, then say so and change nothing. Press Enter or
+  Esc, or close the dialog, and sync again.
 - **A workbook that is not open.** Checking never opens anything.
 
 ## The file is authoritative
