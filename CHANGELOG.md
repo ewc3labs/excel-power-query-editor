@@ -35,8 +35,11 @@ All notable changes to the "excel-power-query-editor" extension will be document
   them under an address that includes your account ID, and we looked them up without it. Thanks to
   [@RalfH100][ralfh100], whose report included the cause.
 - **A damaged `.m` file can no longer empty a workbook (`PQ-37`).** A file with no queries, or with an
-  unclosed quote or comment, is refused with the line number, open workbook or closed. Live sync also
-  refuses a file it cannot fully account for, and deletes nothing if any query failed to write.
+  unclosed quote or comment, is refused with the line number, open workbook or closed. So is stray text
+  or a duplicate name, which left every query in a closed workbook blank. Live sync deletes nothing if
+  any query failed to write.
+- **A sync that is refused no longer takes a backup.** Under watch, each one could push a good backup
+  out of the retention limit.
 - **Live sync reads query names with letters such as `ä` or `é` when they are not quoted.** It used
   to skip those queries.
 - **Unsaved changes in Excel are protected even with `watch.checkExcelWriteable` turned off.** That

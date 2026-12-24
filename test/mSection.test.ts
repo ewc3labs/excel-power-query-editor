@@ -241,18 +241,28 @@ suite('M section documents', () => {
 			}
 		});
 
+		// Measured in Excel: in a closed workbook each of these leaves EVERY query blank.
 		const missed: [string, string][] = [
-			['a query that lost its `shared`', 'shared A = 1;\nB = 2;\n'],
+			['stray text', 'shared A = 1;\noops\n'],
+			['a comment inside the declaration', 'shared A = 1;\nshared /* note */ B = 2;\n'],
 			['a name we cannot read', 'shared A = 1;\nshared B C = 2;\n'],
 			['a name we cannot read, after a missing semicolon', 'shared A = 1\nshared B C = 2;\n'],
 			['the same name twice', 'shared A = 1;\nshared A = 2;\n'],
 		];
 		for (const [what, doc] of missed) {
-			test(`${what} stops a live sync, but not the writer that stores the text as it is`, () => {
+			test(`${what} is refused by both writers`, () => {
 				assert.match(live(doc) ?? '', /^line 4: /);
-				assert.strictEqual(file(doc), undefined);
+				assert.match(file(doc) ?? '', /^line 4: /);
 			});
 		}
+
+		test('a member without `shared` stops a live sync, but not the writer that stores the text', () => {
+			const doc = 'shared A = B;\nB = let x = "a;b" in x;\nshared C = 3;\n';
+			assert.match(live(doc) ?? '', /^line 4: "B" is not a query/);
+			assert.strictEqual(file(doc), undefined);      // Excel evaluates it: measured
+			assert.deepStrictEqual(names(doc), ['A', 'C']);
+			assert.strictEqual(buildSection(parseSection(H + doc)), H + doc);
+		});
 
 		test('valid M that used to be missed is now read', () => {
 			assert.deepStrictEqual(names('shared A = 1;\n\nshared Umsätze = 2;\n'), ['A', 'Umsätze']);

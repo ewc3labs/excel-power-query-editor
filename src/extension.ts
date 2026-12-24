@@ -994,34 +994,36 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 			if (refuseUnsavedWorkbook(excelFile, liveStatus, config)) { return { status: 'aborted' }; }
 		}
 		
-		// Create backup of Excel file if enabled
-		
-		if (config.get<boolean>('backup.autoBackupBeforeSync', true)) {
-			const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-			backupPath = getBackupPath(excelFile, timestamp);
-			
-			// Ensure backup directory exists
-			const backupDir = path.dirname(backupPath);
-			if (!fs.existsSync(backupDir)) {
-				fs.mkdirSync(backupDir, { recursive: true });
+		// Taken by each writer just before it writes, never sooner. Every backup can push the oldest one
+		// out of retention, so a sync that is refused on every save must not take any.
+		const backUp = (): void => {
+			if (config.get<boolean>('backup.autoBackupBeforeSync', true)) {
+				const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+				backupPath = getBackupPath(excelFile, timestamp);
+
+				// Ensure backup directory exists
+				const backupDir = path.dirname(backupPath);
+				if (!fs.existsSync(backupDir)) {
+					fs.mkdirSync(backupDir, { recursive: true });
+				}
+
+				fs.copyFileSync(excelFile, backupPath);
+				vscode.window.showInformationMessage(`Syncing to Excel... (Backup created: ${path.basename(backupPath)})`);
+				log(`Backup created: ${backupPath}`, 'syncToExcel', 'verbose');
+
+				// Clean up old backups
+				cleanupOldBackups(excelFile);
+			} else {
+				vscode.window.showInformationMessage(`Syncing to Excel... (No backup - disabled in settings)`);
 			}
-			
-			fs.copyFileSync(excelFile, backupPath);
-			vscode.window.showInformationMessage(`Syncing to Excel... (Backup created: ${path.basename(backupPath)})`);
-			log(`Backup created: ${backupPath}`, 'syncToExcel', 'verbose');
-			
-			// Clean up old backups
-			cleanupOldBackups(excelFile);
-		} else {
-			vscode.window.showInformationMessage(`Syncing to Excel... (No backup - disabled in settings)`);
-		}
-		
+		};
+
 		// --- live sync -----------------------------------------------------------------------
 		// If Excel already has this workbook open, the zip below cannot be written: Excel holds an
 		// exclusive WRITE lock. Historically that meant failing, or waiting for the user to close
 		// the file. Instead, ask the running Excel to make the change through its own object model.
 		//
-		// The backup above still ran, deliberately. A live write leaves the workbook dirty rather
+		// It is still backed up first, deliberately. A live write leaves the workbook dirty rather
 		// than changing the file, but the user may well save it - and then the on-disk state has
 		// changed with no backup, which is not a trade this project makes.
 		if (liveStatus !== undefined && liveExtensionPath) {
@@ -1043,6 +1045,7 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 					`${diff.missingFromDocument.length} to remove (in the workbook, not in the file)`,
 					'syncToExcel', 'info');
 
+				backUp();
 				const result = await writeLive(excelFile, payload, liveExtensionPath);
 
 				if (!result.ok && result.reason) {
@@ -1246,7 +1249,7 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 					? (namesBefore.slice().sort().join('\n') === names.slice().sort().join('\n')
 						? undefined
 						: 'queries were added or removed, and this workbook\'s query list could not be read')
-					// "Missing" may only mean we could not read it, and delisting it would hide it in Excel.
+					// "Missing" may only mean it lost its `shared`, or sits behind a missing quote.
 					: (plan.removed.length > 0
 						? explainUnsafeSection(section, 'live', headerLines, plan.removed)
 						: undefined);
@@ -1285,6 +1288,7 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 				
 				// Write the updated Excel file
 				const updatedBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+				backUp();
 				fs.writeFileSync(excelFile, updatedBuffer);
 				
 				const removedNote = removed.length ? ` (${describeRemoved(removed)})` : '';

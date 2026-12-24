@@ -131,10 +131,13 @@ closed workbook.
 
 **The rule now: anything the scanner cannot account for stops the sync.**
 
-- **Broken text** (unclosed string or comment) and **no queries** are refused by both writers,
-  before the backup, so repeated refusals under watch cannot push real backups out of retention.
-- **Unrecognized text** is refused by live sync only. The on-disk writer stores the text as it is,
-  so a gap in our understanding costs nothing there, and refusing would break files that work today.
+- **Text Excel cannot read, and a file with no queries**, are refused by both writers. Measured on a
+  closed workbook: stray text, a duplicate name, or a comment between `shared` and the name each
+  leave *every* query blank.
+- **A member without `shared`** (`B = 2;`) is refused by live sync only. Excel evaluates one, so the
+  on-disk writer stores it, unless the workbook lists it as a query, when it has lost its `shared`.
+- **The backup is taken just before the write**, so refusals repeated under watch cannot push real
+  backups out of retention.
 - An unclosed quote can pair with a later one and look balanced by the end of the file. A query
   found *inside* a string is only a hint, because a string may legitimately contain that text. It is
   refused when what follows the closing quote cannot be valid M, or when the sync would delete that

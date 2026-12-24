@@ -398,18 +398,41 @@ suite('PQ-37: the .m file is authoritative', function () {
 		assert.ok(/removed\s*=\s*\$removed/.test(s), 'the removed list must come back in the response');
 	});
 
-	test('an empty payload is REFUSED, not treated as delete-everything', () => {
-		// The hazard: a truncated or unparseable .m file yields zero queries, and full replace would
-		// then mean 'empty the workbook'. That is never what a user meant by saving a file.
+	test('an empty payload deletes NOTHING, and a query named Keys does not hide the others', async function () {
+		if (process.platform !== 'win32') { this.skip(); return; }
+		// Runs the shipped block itself against stand-in queries, so it needs no Excel. A hashtable's
+		// entries win over its properties: with a query named `Keys`, `$existing.Keys` is that query.
 		const s = src();
-		assert.ok(
-			/\$wanted\.Count\s*-eq\s*0/.test(s),
-			'the helper must branch on an empty payload before it deletes anything'
-		);
-		assert.ok(
-			/Refusing to delete all/.test(s),
-			'the refusal must say what it refused, or it looks like a sync that did nothing'
-		);
+		const start = s.indexOf('$wanted = @{}');
+		const end = s.indexOf('Respond @{', start);
+		assert.ok(start > 0 && end > start, 'the delete block moved - update this test to follow it');
+		const run = async (...payload: string[]): Promise<{ deleted: string[]; removed: string[]; failures: string[] }> => {
+			const script = [
+				'function Invoke-WithRetry($b) { & $b }',
+				'$failures = @(); $removed = @(); $script:deleted = @(); $existing = @{}',
+				`$payload = @(${payload.map(n => `@{ name = '${n}' }`).join(',')})`,
+				"foreach ($n in 'A', 'B', 'Keys', 'Count') {",
+				'  $q = New-Object psobject -Property @{ Name = $n }',
+				'  $q | Add-Member ScriptMethod Delete { $script:deleted += $this.Name }; $existing[$n] = $q }',
+				s.slice(start, end),
+				"'OUT:' + (@{ deleted = @($script:deleted | Sort-Object); removed = @($removed | Sort-Object); "
+					+ 'failures = @($failures | ForEach-Object { $_.message }) } | ConvertTo-Json -Compress)'
+			].join('\n');
+			const out: string = await new Promise((resolve, reject) => {
+				execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+					{ windowsHide: true }, (err, stdout, stderr) => (err ? reject(new Error(stderr || String(err))) : resolve(stdout)));
+			});
+			const line = out.split(/\r?\n/).find((l) => l.startsWith('OUT:'));
+			assert.ok(line, `the block did not run: ${out}`);
+			return JSON.parse(line.slice(4));
+		};
+
+		const empty = await run();
+		assert.deepStrictEqual([empty.deleted, empty.removed], [[], []]);
+		assert.match(empty.failures.join(), /Refusing to delete all 4 queries/);
+
+		const some = await run('A', 'Count');
+		assert.deepStrictEqual(some, { deleted: ['B', 'Keys'], removed: ['B', 'Keys'], failures: [] });
 	});
 
 	test('deletion happens after the writes, so a failed delete cannot lose a good edit', () => {

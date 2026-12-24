@@ -402,17 +402,22 @@ suite('Integration Tests', () => {
 			fs.copyFileSync(path.join(fixturesDir, 'simple.xlsx'), book);
 			const before = fs.readFileSync(book);
 			const mFile = `${book}_PowerQuery.m`;
-			for (const body of ['', 'shared StudentResults = "oops;\n']) {
+			const backups = () => fs.readdirSync(tempDir).filter(f => f.startsWith('unsafe_closed') && f.includes('backup'));
+			// The last one is only caught once the workbook's own list has been read.
+			for (const body of ['', 'shared StudentResults = "oops;\n', 'shared Other = 1;\nStudentResults = 2;\n']) {
 				fs.writeFileSync(mFile, `section Section1;\n\n${body}`);
 				await vscode.commands.executeCommand(
 					'excel-power-query-editor.syncToExcel', vscode.Uri.file(mFile));
 				assert.ok(fs.readFileSync(book).equals(before), `workbook changed for body: ${JSON.stringify(body)}`);
 			}
+			assert.deepStrictEqual(backups(), [], 'a refused sync must not push good backups out of retention');
 			// And the same command does write a good file, or the check above proves nothing.
 			fs.writeFileSync(mFile, 'section Section1;\n\nshared StudentResults = 1;\n');
 			await vscode.commands.executeCommand(
 				'excel-power-query-editor.syncToExcel', vscode.Uri.file(mFile));
 			assert.ok(!fs.readFileSync(book).equals(before), 'a good file must sync');
+			assert.strictEqual(backups().length, 1, 'and is backed up first');
+			assert.ok(fs.readFileSync(path.join(tempDir, backups()[0])).equals(before));
 		});
 
 		test('Handle non-existent file', async () => {

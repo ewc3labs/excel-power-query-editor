@@ -244,7 +244,7 @@ suite('Live sync against a real Excel', function () {
 		const keep = [{ name: 'StudentResults', formula: M }];
 
 		test('queries missing from the file are deleted, whatever they were loaded to', async () => {
-			add('OnlyConnection', 'InTable', 'InModel');
+			add('OnlyConnection', 'InTable', 'InModel', 'Keys', 'Count');   // the last two are hashtable properties
 			excel(`
 				$ws = $book.Worksheets.Add()
 				$c = 'OLEDB;Provider=Microsoft.Mashup.OleDb.1;Data Source=$Workbook$;Location=InTable;Extended Properties=""'
@@ -259,7 +259,7 @@ suite('Live sync against a real Excel', function () {
 
 			const result = await writeLive(workbook, keep, extensionPath);
 			assert.strictEqual(result.ok, true, JSON.stringify(result));
-			assert.deepStrictEqual(result.removed.slice().sort(), ['InModel', 'InTable', 'OnlyConnection']);
+			assert.deepStrictEqual(result.removed.slice().sort(), ['Count', 'InModel', 'InTable', 'Keys', 'OnlyConnection']);
 			assert.deepStrictEqual(await queries(), ['StudentResults']);
 		});
 

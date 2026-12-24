@@ -99,8 +99,11 @@ What protects you:
 - **A file with no queries, or an unclosed quote or comment, is refused.** One missing `"` hides
   every query below it, and a missing query is a deleted one. The message names the line, and
   neither an open nor a closed workbook is touched.
-- **Live sync also refuses a file it cannot fully account for** - a query that lost its `shared`,
-  say, or the same name twice.
+- **So is anything else Excel could not read** - stray text between queries, say, or the same name
+  twice. One of those in a closed workbook leaves every query in it blank.
+- **Live sync also refuses a member without `shared`.** `Helper = 2;` is valid, and works when the
+  workbook is closed, but Excel gives us no way to write one while it is open. It may also be a
+  query that lost its `shared`.
 - **If any query fails to write, nothing is deleted.** Otherwise a rename that went wrong would lose
   the query altogether.
 - **A query that cannot be deleted is an error.** If Excel refuses to remove one, the workbook

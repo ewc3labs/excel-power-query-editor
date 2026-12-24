@@ -78,11 +78,12 @@ export interface HiddenQuery {
 
 export interface SectionProblem {
 	/**
-	 * `broken` - unfinished text (an unclosed string or comment). Not valid M for anybody.
-	 * `unrecognized` - text we could not account for. It may be valid M that this scanner does not
-	 * know, so only a write that acts on the PARSED queries has to refuse it.
+	 * `broken` - text Excel cannot read either. Measured on a closed workbook: stray text, a duplicate
+	 * name, or a comment between `shared` and the name each leave EVERY query blank.
+	 * `private` - a member without `shared`. Valid, and Excel evaluates it, but live sync has no way to
+	 * write one, so only that has to refuse it.
 	 */
-	kind: 'broken' | 'unrecognized';
+	kind: 'broken' | 'private';
 	/** 1-based, within the text that was parsed. */
 	line: number;
 	message: string;
@@ -99,6 +100,8 @@ const NAME = String.raw`(?:#"((?:[^"]|"")*)"|(${IDENTIFIER}))`;
 const BINDING_AT = new RegExp(String.raw`shared\s+${NAME}\s*=`, 'uy');
 /** The `section Section1;` line itself. */
 const SECTION_AT = new RegExp(String.raw`section(?:\s+${NAME})?\s*;`, 'uy');
+/** `Name = ...;` with no `shared`: a private member of the section. */
+const PRIVATE_AT = new RegExp(String.raw`${NAME}\s*=(?!>)`, 'uy');
 /** A line inside a string or comment that looks like the start of a query. */
 const HIDDEN_BINDING_AT = new RegExp(String.raw`[ \t]*shared\s+${NAME}\s*=`, 'uy');
 /**
@@ -179,6 +182,8 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 	// blank space, comments, `[attributes]` and the section line belong - anything else is a query we
 	// are failing to read.
 	let open = false;
+	/** Whose expression it is. Undefined for a private member, which we step over. */
+	let owner: FoundBinding | undefined;
 	let depth = 0;
 	let sawSection = false;
 	let tokenStart = 0;
@@ -190,8 +195,8 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 	let problem: SectionProblem | undefined;
 	const lineOf = (at: number): number => document.slice(0, at).split('\n').length;
 	const report = (kind: SectionProblem['kind'], at: number, message: string): void => {
-		// First one wins, except that `broken` outranks `unrecognized`: it is refused by both writers.
-		if (problem === undefined || (problem.kind === 'unrecognized' && kind === 'broken')) {
+		// First one wins, except that `broken` outranks `private`: it is refused by both writers.
+		if (problem === undefined || (problem.kind === 'private' && kind === 'broken')) {
 			problem = { kind, line: lineOf(at), message };
 		}
 	};
@@ -218,7 +223,7 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 				const m = matchAt(BINDING_AT, i);
 				if (m !== null) {
 					const name = nameFrom(m);
-					if (name === undefined) { report('unrecognized', i, 'this query\'s name has a #(...) escape that could not be read'); }
+					if (name === undefined) { report('broken', i, 'this query\'s name has a #(...) escape that could not be read'); }
 					found.push({
 						// A second binding on one line starts where it starts, not at the line.
 						start: onlyBlankSoFar ? lineStart : i,
@@ -227,6 +232,7 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 						name: name ?? m[1],
 						quoted: m[1] !== undefined
 					});
+					owner = found[found.length - 1];
 					open = true; depth = 0; onlyBlankSoFar = false;
 					i += m[0].length;
 					continue;
@@ -236,20 +242,28 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 				const m = matchAt(SECTION_AT, i);
 				if (m !== null) { sawSection = true; onlyBlankSoFar = false; i += m[0].length; continue; }
 			}
+			if (!open && depth === 0) {
+				const m = matchAt(PRIVATE_AT, i);
+				if (m !== null) {
+					report('private', i, `"${nameFrom(m) ?? m[1]}" is not a query without \`shared\` in front of it`);
+					owner = undefined;
+					open = true; onlyBlankSoFar = false; i += m[0].length; continue;
+				}
+			}
 			onlyBlankSoFar = false;
 
 			if (c === ';') {
-				if (open) { found[found.length - 1].semi = i; }
+				if (open && owner !== undefined) { owner.semi = i; }
 				open = false; depth = 0; i++; continue;
 			}
 
 			// Outside an expression only an attribute may start. Inside one, a bare `shared` at the top
 			// level can only be the next query, written in a way the pattern above does not match.
 			if (!open && depth === 0 && c !== '[') {
-				report('unrecognized', i, 'there is text here that is not part of any query');
+				report('broken', i, 'there is text here that is not part of any query');
 			} else if (open && depth === 0 && c === 's' && /^shared\b/.test(document.slice(i, i + 7))
 				&& !/[\p{L}\p{Nd}_.#]/u.test(document[i - 1] ?? '')) {
-				report('unrecognized', i, 'a query starts here but could not be read');
+				report('broken', i, 'a query starts here but could not be read');
 			}
 
 			if ((c === '#' && next === '"') || c === '"') {
@@ -298,7 +312,7 @@ function scanBindings(document: string): { found: FoundBinding[]; problem?: Sect
 
 	const seen = new Set<string>();
 	for (const b of found) {
-		if (seen.has(b.name)) { report('unrecognized', b.start, `"${b.name}" is defined more than once`); }
+		if (seen.has(b.name)) { report('broken', b.start, `"${b.name}" is defined more than once`); }
 		seen.add(b.name);
 	}
 
@@ -346,9 +360,8 @@ export function parseSection(document: string): MSection {
  * NO QUERIES is refused for both writers. Under full replace it means "empty the workbook", and a
  * blank or truncated file is a far likelier explanation than somebody wanting that.
  *
- * `unrecognized` is refused only for a live write. That one acts on the queries we PARSED, so one we
- * missed gets deleted. The on-disk writer stores the document's text as it is, so a gap in our
- * understanding costs nothing there - and refusing would break files that sync fine today.
+ * A `private` member is refused only for a live write, which can neither write one nor tell it from a
+ * query that lost its `shared`. The on-disk writer stores the text as it is, and Excel evaluates it.
  *
  * `removing` is what the sync would delete. A query that is still in the file, but swallowed by a
  * string, is far likelier to be behind a missing quote than to be unwanted.

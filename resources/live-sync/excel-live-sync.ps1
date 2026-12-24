@@ -435,18 +435,20 @@ foreach ($item in $payload) {
 # A payload with nothing in it would otherwise empty the workbook. That is never what a user means:
 # it is an .m file that failed to parse, got truncated, or was never a section document. Refuse, and
 # say so, rather than deleting every query because a file came back blank.
-if ($wanted.Count -eq 0) {
-    if ($existing.Count -gt 0) {
+# psbase, because a hashtable's own ENTRIES win over its properties: with a query named `Keys` in the
+# workbook, $existing.Keys is that query.
+if ($wanted.psbase.Count -eq 0) {
+    if ($existing.psbase.Count -gt 0) {
         $failures += @{
             name    = '(all queries)'
-            message = "Refusing to delete all $($existing.Count) queries: the payload contained no queries at all. " +
+            message = "Refusing to delete all $($existing.psbase.Count) queries: the payload contained no queries at all. " +
                       'This is an empty or unparseable .m file, not a request to empty the workbook.'
         }
     }
 } elseif ($failures.Count -gt 0) {
     # A RENAME IS A DELETE PLUS AN ADD. If the add just failed, deleting the old name would lose the
     # query altogether. Leave everything in place; the next clean sync removes what should go.
-    $keep = @($existing.Keys | Where-Object { -not $wanted.ContainsKey($_) })
+    $keep = @($existing.psbase.Keys | Where-Object { -not $wanted.ContainsKey($_) })
     if ($keep.Count -gt 0) {
         $failures += @{
             name    = '(removals)'
@@ -454,7 +456,7 @@ if ($wanted.Count -eq 0) {
         }
     }
 } else {
-    foreach ($name in @($existing.Keys)) {
+    foreach ($name in @($existing.psbase.Keys)) {
         if ($wanted.ContainsKey($name)) { continue }
         try {
             Invoke-WithRetry { $existing[$name].Delete() }
