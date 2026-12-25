@@ -13,7 +13,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Source,
-    [Parameter(Mandatory)][string] $Target
+    [Parameter(Mandatory)][string] $Target,
+    # What the workbook must still be. Starting PowerShell takes long enough for somebody to save it.
+    [Parameter(Mandatory)][string] $OriginalSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +23,11 @@ $ErrorActionPreference = 'Stop'
 # A virus scanner or OneDrive may briefly hold a file that was written a moment ago.
 foreach ($wait in 200, 500, 0) {
     try {
+        $hash = [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($Target))
+        if ([System.BitConverter]::ToString($hash).Replace('-', '') -ne $OriginalSha256) {
+            [Console]::Error.WriteLine('the workbook was changed by something else')
+            exit 1
+        }
         # [NullString], because PowerShell turns $null into '' and '' is not a valid backup name.
         [System.IO.File]::Replace($Source, $Target, [NullString]::Value)
         exit 0

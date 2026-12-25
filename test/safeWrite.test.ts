@@ -94,6 +94,30 @@ suite('PQ-05: a workbook is replaced whole or not at all', () => {
 		onlyTheBook();
 	});
 
+	test('a save that lands while the real swap is starting is kept too', async () => {
+		const THEIRS = Buffer.from('somebody else saved this just now');
+		// Everything up to the start of the swap has already run by the time this returns.
+		const sync = replaceWorkbook(book, NEW, OLD, repo);
+		fs.writeFileSync(book, THEIRS);
+		await assert.rejects(sync, /changed by something else/);
+		assert.ok(fs.readFileSync(book).equals(THEIRS));
+		onlyTheBook();
+	});
+
+	test('Mac and Linux: no copy of a private workbook is readable by others', async function () {
+		if (process.platform === 'win32') { this.skip(); }
+		fs.chmodSync(book, 0o600);
+		let copy = '';
+		await assert.rejects(replaceWorkbook(book, NEW, OLD, repo, async (temp, target) => {
+			assert.strictEqual(fs.statSync(temp).mode & 0o077, 0, 'beside the workbook');
+			fs.rmSync(target);
+			fs.rmSync(temp);
+			throw new Error('no swap');
+		}), (e: Error) => { copy = / is at (.*)$/.exec(e.message)?.[1] ?? ''; return e instanceof WorkbookDamagedError; });
+		assert.strictEqual(fs.statSync(copy).mode & 0o077, 0, 'the recovery copy');
+		fs.rmSync(copy);
+	});
+
 	test('a full disk is noticed while the workbook is still whole', async () => {
 		patch('writeSync', () => { throw new Error('ENOSPC'); });
 		await assert.rejects(replaceWorkbook(book, NEW, OLD, repo), /ENOSPC/);

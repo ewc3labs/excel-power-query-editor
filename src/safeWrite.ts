@@ -1,5 +1,5 @@
 import { execFile } from 'child_process';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -43,7 +43,8 @@ function discard(temp: string): void {
 	try { fs.rmSync(temp, { force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* left behind */ }
 }
 
-function swapWith(extensionPath: string | undefined): Swap {
+/** The real swap. It checks for `original` again at the last moment, because starting it takes a while. */
+function swapWith(extensionPath: string | undefined, original: Buffer): Swap {
 	if (process.platform !== 'win32') {
 		return async (temp, target) => {
 			const [was, now] = [fs.statSync(target), fs.statSync(temp)];
@@ -56,6 +57,7 @@ function swapWith(extensionPath: string | undefined): Swap {
 			await new Promise<void>((resolve, reject) => execFile('cp', ['-p', target, temp], { timeout: 30_000 },
 				(error, _stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve()));
 			writeThrough(temp, bytes);
+			if (!holds(target, original)) { throw new Error('the workbook was changed by something else'); }
 			fs.renameSync(temp, target);
 		};
 	}
@@ -64,7 +66,8 @@ function swapWith(extensionPath: string | undefined): Swap {
 		execFile('powershell.exe',
 			['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
 				'-File', path.join(extensionPath, 'resources', 'safe-write', 'replace-file.ps1'),
-				'-Source', temp, '-Target', target],
+				'-Source', temp, '-Target', target,
+				'-OriginalSha256', createHash('sha256').update(original).digest('hex')],
 			{ timeout: 30_000, windowsHide: true },
 			(error, _stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve());
 	});
@@ -80,7 +83,7 @@ function swapWith(extensionPath: string | undefined): Swap {
  */
 export async function replaceWorkbook(
 	workbook: string, bytes: Buffer, original: Buffer, extensionPath: string | undefined,
-	swap: Swap = swapWith(extensionPath)
+	swap: Swap = swapWith(extensionPath, original)
 ): Promise<string | undefined> {
 	const target = fs.realpathSync(workbook);  // swapping over a link would replace the link
 	const name = path.basename(target);
@@ -98,7 +101,7 @@ export async function replaceWorkbook(
 			copy = path.join(os.tmpdir(), path.basename(temp));
 			// If this fails too, the caller must still learn that the workbook is damaged, or it
 			// would not offer the backup.
-			try { fs.writeFileSync(copy, bytes); } catch { discard(copy); copy = ''; }
+			try { fs.writeFileSync(copy, bytes, { flag: 'wx', mode: 0o600 }); } catch { discard(copy); copy = ''; }
 		}
 		return new WorkbookDamagedError(`${name} ${what} (${(e as Error).message}). ` + (copy
 			? `A complete copy with your changes is at ${copy}`
@@ -106,7 +109,7 @@ export async function replaceWorkbook(
 	};
 	try {
 		try {
-			fs.writeFileSync(temp, '', { flag: 'wx' });
+			fs.writeFileSync(temp, '', { flag: 'wx', mode: 0o600 });  // private until the swap copies the real access
 		} catch (e) {
 			// Some shares let you change a file but not create one.
 			why = `no temporary file could be created: ${(e as Error).message}`;
@@ -114,7 +117,7 @@ export async function replaceWorkbook(
 		// Outside that catch: if the disk is full, writing in place would fail too, but halfway.
 		if (why === undefined) { writeThrough(temp, bytes); }
 
-		// Last, so the gap in which somebody could save the workbook is as small as it can be.
+		// The real swap checks this once more, just before it replaces the file.
 		if (!fs.readFileSync(target).equals(original)) {
 			throw new Error(`${name} was changed by something else during the sync. It was not changed by the sync; try again`);
 		}
