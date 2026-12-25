@@ -2,7 +2,7 @@
   "name": "excel-power-query-editor",
   "displayName": "Excel Power Query Editor",
   "description": "Edit Power Query M as files in VS Code - with Copilot, Claude, or any AI coding agent - and sync back to Excel, including workbooks Excel already has open.",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "publisher": "ewc3labs",
   "repository": {
     "type": "git",
@@ -162,7 +162,7 @@
         "excel-power-query-editor.backup.customPath": {
           "type": "string",
           "default": "",
-          "description": "Path to use if backupLocation is set to \"custom\". Can be relative to the workspace root."
+          "description": "Folder to use when backup.location is \"custom\". A relative path starts from the workbook's own folder."
         },
         "excel-power-query-editor.backup.maxFiles": {
           "type": "number",
@@ -255,7 +255,7 @@
         "excel-power-query-editor.customBackupPath": {
           "type": "string",
           "default": "",
-          "description": "Path to use if backupLocation is set to \"custom\". Can be relative to the workspace root.",
+          "description": "Folder to use when backup.location is \"custom\". A relative path starts from the workbook's own folder.",
           "markdownDeprecationMessage": "**Deprecated.** Use `#excel-power-query-editor.backup.customPath#` instead. Your existing value is migrated automatically.",
           "deprecationMessage": "Deprecated: use excel-power-query-editor.backup.customPath. Migrated automatically.",
           "order": 900

@@ -20,7 +20,9 @@ AsOf: 2026-12-24
 
 1. `PQ-37`, `PQ-38`, `PQ-39`, `PQ-40`, `FIX-2` — in 0.7.4, a pre-release, for a last round of real
    use
-2. `PQ-02` — 0.8.0 stable, once those hold up; closes issues #10 and #11
+2. `PQ-05`, `PQ-06` — in 0.7.5, the pre-release after it
+3. `PQ-10` — needs Wilson to read the README
+4. `PQ-02` — 0.8.0 stable, once those hold up; closes issues #10 and #11
 
 ### Not blocking, but known
 
@@ -85,7 +87,7 @@ must say where** it was proven:
 | PQ-02 | ⬜ planned | Ship the settings refactor: 0.7.0 pre-release ✅, 0.8.0 stable ⬜ | S | — | 0.8.0 stable not started · the 0.7.0 half is done: pre-release published 2026-08-18, stable still 0.5.1 by design. NOT a patch — 13 settings renamed |
 | PQ-03 | 🟩 proven | Verify marketplace publish end to end | S | [PQ-34][pq-34] | proven 2026-08-18 — GitHub Actions to the Marketplace pre-release channel, see PQ-34; stable goes out with PQ-02 |
 | PQ-04 | 🟩 proven | Prune the release workflow | S | — | proven 2026-08-15 — GitHub Actions, ran with PQ-01 on v0.6.0-rc.1: 318 lines to 190 |
-| PQ-39 | 🟦 tested | README links pinned to the release (#10) | S | [PQ-39][pq-39] | tested 2026-12-24 — local packages · 🟩 needs a published version |
+| PQ-39 | 🟩 proven | README links pinned to the release (#10) | S | [PQ-39][pq-39] | proven 2026-12-24 — VS Code Marketplace, 0.7.4: all 14 GitHub links in the published README load |
 
 ### v0.7.0 — live sync to an open workbook
 
@@ -144,8 +146,8 @@ retired in favor of making live sync match the path that has shipped since `0.5.
 | ID | State | Slice | Est | Doc | Status |
 | --- | --- | --- | --- | --- | --- |
 | PQ-33 | 🟩 proven | AutoSave vs live sync: untested interaction, and backups per sync | M | [PQ-33][pq-33] | proven 2026-08-16 — real Excel, local and OneDrive, AutoSave on and off: a live write commits in ~2s and close-without-saving does NOT undo it. Docs corrected; the differentiated message has no test |
-| PQ-05 | ⬜ planned | Audit every path that writes a workbook | M | — | backup-then-temp-then-swap, no exceptions |
-| PQ-06 | ⬜ planned | Prove `.xlsb` round-trips byte-for-byte | M | — | binary and unforgiving; fixtures exist |
+| PQ-05 | 🟦 tested | A workbook is replaced whole or not at all | M | [PQ-05][pq-05] | tested 2026-12-24 — dev PC: real personal and business OneDrive, a network path, and every step made to fail · 🟩 needs the work PC |
+| PQ-06 | 🟩 proven | Prove `.xlsb` round-trips byte-for-byte | M | [PQ-06][pq-06] | proven 2026-12-24 — real Excel, dev PC: every other part identical, and Excel ran the edited query; `.xlsm` too |
 
 ### Structure
 
@@ -178,6 +180,8 @@ retired in favor of making live sync match the path that has shipped since `0.5.
 [ewc3-labs-prefix]: https://github.com/ewc3labs/ewc3labs-hq
 [legend-ruling]: https://github.com/ewc3labs/ewc3labs-hq/blob/main/docs/project/EWC3_Labs_HQ_Punchlist.md
 [marketplace-identity]: ../Marketplace_Identity.md
+[pq-05]: slices/PQ-05_Replace_A_Workbook_Whole_Or_Not_At_All.md
+[pq-06]: slices/PQ-06_Prove_XLSB_Survives_A_Sync.md
 [pq-33]: slices/PQ-33_AutoSave_And_Live_Sync.md
 [pq-34]: slices/PQ-34_Marketplace_Prerelease_Channel.md
 [pq-35]: slices/PQ-35_Live_Sync_On_Mapped_Network_Drives.md

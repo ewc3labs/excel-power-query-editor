@@ -225,6 +225,7 @@ jobs:
             "extension/dist/extension.js" \
             "extension/resources/live-sync/excel-live-sync.ps1" \
             "extension/resources/live-sync/RunningObjects.cs.txt" \
+            "extension/resources/safe-write/replace-file.ps1" \
             "extension/resources/symbols/excel-pq-symbols.json"; do
             if ! grep -q "$required" /tmp/contents.txt; then
               echo "::error::Package is missing $required"

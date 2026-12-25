@@ -17,6 +17,21 @@ Sales.xlsx.backup.2026-08-15T14-30-00-000Z
 The extension is not what you recover with. You recover by renaming the file back, in any file
 manager. That is deliberate — a backup that needs the tool that made it is not a backup.
 
+## How the workbook itself is written
+
+The backup is the second line of defense. The first is that a closed workbook is never half-written:
+
+1. The new version is written to a temporary file beside the workbook, and checked.
+2. If the workbook changed since the sync read it, the sync stops. Somebody else saved it.
+3. The new version is swapped into place in one step.
+
+You may see `Sales.xlsx.epqe-1a2b3c4d.tmp` for a moment. If one is ever left behind and Excel can
+open your workbook, delete it.
+
+Some folders do not allow the swap. Then the workbook is written in place, and if that fails
+partway, the original is put back. If even that fails, the message names a complete copy and offers
+to restore the backup.
+
 ## Where they go
 
 ```jsonc
@@ -34,7 +49,7 @@ Choose `tempFolder` if the workbook lives somewhere that syncs — OneDrive and 
 happily upload every backup you make, and version-control users generally do not want them in the
 diff.
 
-`custom` takes an absolute path, or one relative to the workspace root:
+`custom` takes an absolute path, or one relative to the workbook's own folder:
 
 ```jsonc
 "excel-power-query-editor.backup.location": "custom",
@@ -50,8 +65,8 @@ diff.
 Five per workbook. When a sixth is made, the oldest is deleted. The count is **per workbook**, not
 per folder, so a busy file cannot push another file's history out.
 
-Cleanup runs after each sync. To run it now instead, use **Cleanup Old Backups** from the palette
-(see [Commands](Commands.md)). To keep everything and manage it yourself:
+Cleanup runs each time a backup is made. To run it now instead, use **Cleanup Old Backups** from the
+palette (see [Commands](Commands.md)). To keep everything and manage it yourself:
 
 ```jsonc
 "excel-power-query-editor.backup.autoCleanup": false

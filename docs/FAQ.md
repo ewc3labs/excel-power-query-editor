@@ -55,17 +55,16 @@ query, and why syncing considers all of them.
 
 ### Can I edit just one query?
 
-Today, a sync considers the whole section document — which is also what makes it predictable. Work
-on the one query you care about and leave the rest of the file alone; unchanged queries are not
-rewritten, so the effect is the same.
+Yes: change that query and leave the rest of the file alone. The effect is the same.
 
-Editing a subset explicitly is designed but not yet built —
-[design/selective-extract-and-sync-authority.md][design-selective].
+**Do not delete the other queries from the file.** The `.m` file is the queries in the workbook, so
+a query that is missing from it is removed from the workbook too.
 
 ### Is my workbook safe?
 
-The core protection is that a [backup](Backups.md) is taken before every file write, kept five deep
-per workbook, and recoverable by renaming it — no tool required.
+Two things protect it. A closed workbook is replaced in one step, so an interrupted sync leaves the
+old version rather than half of the new one. And a [backup](Backups.md) is taken before every file
+write, kept five deep per workbook, and recoverable by renaming it — no tool required.
 
 Live sync is safer still, structurally: it never writes the file at all. It asks Excel to change the
 queries in memory, so the workbook shows unsaved changes and you decide whether to keep them.
@@ -98,5 +97,4 @@ you make gets uploaded.
 Set `log.level` to `debug`, reproduce it, and [open an issue][open-an-issue] with the output. The
 log is written to be readable by whoever is holding the problem, not just by us.
 
-[design-selective]: design/selective-extract-and-sync-authority.md
 [open-an-issue]: https://github.com/ewc3labs/excel-power-query-editor/issues
