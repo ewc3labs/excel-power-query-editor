@@ -382,6 +382,49 @@ suite('Live sync against a real Excel', function () {
 			test('PQ-40: Excel can read a closed workbook after a query was added', () =>
 				syncClosed('added', ['StudentResults', 'OldName', 'New (1) & Co']));
 
+			const syncAndRun = async (fixture: string) => {
+				const synced = path.join(workdir, `synced-${fixture}`);
+				const untouched = path.join(workdir, `untouched-${fixture}`);
+				for (const to of [synced, untouched]) {
+					fs.copyFileSync(path.join(__dirname, '..', '..', 'test', 'fixtures', fixture), to);
+				}
+				await vscode.commands.executeCommand('excel-power-query-editor.extractFromExcel', vscode.Uri.file(synced));
+				const m = `${synced}_PowerQuery.m`;
+				const code = fs.readFileSync(m, 'utf8');
+				const edited = code.replace(/in\s+AddedDate\s*;/, ', Extra = Table.AddColumn(AddedDate, "PQ06", each "it ran") in Extra;');
+				assert.notStrictEqual(edited, code, 'the edit must apply for this to test anything');
+				fs.writeFileSync(m, edited);
+				await vscode.commands.executeCommand('excel-power-query-editor.syncToExcel', vscode.Uri.file(m));
+
+				const seen = JSON.parse(excel(`
+					$xl = $book.Application
+					function Show($path, [switch] $refresh) {
+						$b = $xl.Workbooks.Open($path)
+						try {
+							$cells = foreach ($s in $b.Worksheets) { "[$($s.Name)]"; foreach ($c in $s.UsedRange.Cells) { "$($c.Address())=$($c.Formula)|$($c.NumberFormat)" } }
+							$names = foreach ($n in $b.Names) { "$($n.Name)=$($n.RefersTo)" }
+							$r = @{ cells = @($cells) + @($names) -join ';'; vba = $b.HasVBProject; format = $b.FileFormat; queries = @($b.Queries | ForEach-Object { $_.Name }) -join ',' }
+							if ($refresh) {
+								foreach ($s in $b.Worksheets) { foreach ($t in $s.ListObjects) { if ($t.SourceType -eq 3) {
+									$null = $t.QueryTable.Refresh($false)
+									$r.headers = @($t.HeaderRowRange.Cells | ForEach-Object { $_.Text }) -join ','
+									$r.last = $t.DataBodyRange.Cells($t.DataBodyRange.Rows.Count, $t.DataBodyRange.Columns.Count).Text
+								} } }
+							}
+							$r
+						} finally { $b.Close($false) }
+					}
+					@{ was = (Show ${psQuote(untouched)}); now = (Show ${psQuote(synced)} -refresh) } | ConvertTo-Json -Compress`));
+				const { headers, last, ...now } = seen.now;
+				assert.ok(seen.was.cells.length > 20, 'there must be cells to compare');
+				assert.deepStrictEqual(now, seen.was);
+				assert.ok(String(headers).split(',').includes('PQ06'), `columns after a refresh: ${headers}`);
+				assert.strictEqual(last, 'it ran');
+			};
+			// Two calls rather than a loop: the docs count the tests that need Excel by reading this file.
+			test('PQ-06: Excel opens a synced .xlsm, finds nothing else changed, and runs the edit', () => syncAndRun('complex.xlsm'));
+			test('PQ-06: Excel opens a synced .xlsb, finds nothing else changed, and runs the edit', () => syncAndRun('binary.xlsb'));
+
 			test('a good file removes what it does not contain, and leaves the FILE alone', async () => {
 				const before = fs.statSync(workbook).mtimeMs;
 				await sync(`shared StudentResults = ${M};\n`);

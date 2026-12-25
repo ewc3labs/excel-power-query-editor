@@ -1,6 +1,7 @@
 # PQ-39 — README links pinned to the release
 
-**State:** 🟦 tested — local packages, 2026-12-24 · **Est:** S · Minted 2026-12-23 · Behind [issue
+**State:** 🟩 proven — VS Code Marketplace, 0.7.4, 2026-12-24 · **Est:** S · Minted 2026-12-23 ·
+Behind [issue
 #10][issue-10], reported by @icaptnbob
 
 ## The problem

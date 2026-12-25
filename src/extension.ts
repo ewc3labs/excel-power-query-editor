@@ -6,6 +6,7 @@ function openExtensionSettings() {
 import * as vscode from 'vscode';
 import { parseSection, diffQueries, explainUnsafeSection } from './mSection';
 import { planMetadata } from './mashupMetadata';
+import { backUpWorkbook, replaceWorkbook, restoreWorkbook, WorkbookDamagedError } from './safeWrite';
 import { registerExcelSymbols, unregisterExcelSymbols, explainRegistration, watchForPowerQueryExtension, findLegacyLeftovers, removeLegacySymbolDirectories } from './powerQuerySymbols';
 import {
 	explainInvisibleWorkbook,
@@ -755,7 +756,8 @@ function describeRemoved(names: string[]): string {
 }
 
 async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncOutcome> {
-	let backupPath: string | null = null;
+	let backup: { of: string; at: string } | undefined;
+	let writing = false;
 	
 	try {
 		// Handle multiple file selection (batch operations)
@@ -1001,17 +1003,12 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 		const backUp = (): void => {
 			if (config.get<boolean>('backup.autoBackupBeforeSync', true)) {
 				const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-				backupPath = getBackupPath(excelFile, timestamp);
-
-				// Ensure backup directory exists
-				const backupDir = path.dirname(backupPath);
-				if (!fs.existsSync(backupDir)) {
-					fs.mkdirSync(backupDir, { recursive: true });
-				}
-
-				fs.copyFileSync(excelFile, backupPath);
-				vscode.window.showInformationMessage(`Syncing to Excel... (Backup created: ${path.basename(backupPath)})`);
-				log(`Backup created: ${backupPath}`, 'syncToExcel', 'verbose');
+				const destination = getBackupPath(excelFile, timestamp);
+				backUpWorkbook(excelFile, destination);
+				// Only once it is complete: this is what "Restore" copies over the workbook.
+				backup = { of: excelFile, at: destination };
+				vscode.window.showInformationMessage(`Syncing to Excel... (Backup created: ${path.basename(destination)})`);
+				log(`Backup created: ${destination}`, 'syncToExcel', 'verbose');
 
 				// Clean up old backups
 				cleanupOldBackups(excelFile);
@@ -1290,9 +1287,16 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 				zip.file(dataMashupLocation, newBinaryData);
 				
 				// Write the updated Excel file
-				const updatedBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+				// JSZip stores everything UNCOMPRESSED unless told otherwise, which made real workbooks
+				// about three times bigger on every sync until Excel next saved them.
+				const updatedBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+				writing = true;
 				backUp();
-				fs.writeFileSync(excelFile, updatedBuffer);
+				const inPlace = await replaceWorkbook(excelFile, updatedBuffer, buffer, liveExtensionPath);
+				if (inPlace !== undefined) {
+					log(`Wrote ${path.basename(excelFile)} in place, because it could not be swapped: ${inPlace}`,
+						'syncToExcel', 'info');
+				}
 				
 				const removedNote = removed.length ? ` (${describeRemoved(removed)})` : '';
 				vscode.window.showInformationMessage(`✅ Successfully synced Power Query to Excel: ${path.basename(excelFile)}${removedNote}`);
@@ -1319,6 +1323,8 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 			}
 			
 		} catch (dataMashupError) {
+			// Past this point the DataMashup was fine: a full disk or a locked file is not its fault.
+			if (writing) { throw dataMashupError; }
 			log(`excel-datamashup approach failed: ${dataMashupError}`, 'syncToExcel', 'error');
 			throw new Error(`DataMashup sync failed: ${dataMashupError}. The DataMashup format may have changed or be unsupported.`);
 		}
@@ -1328,19 +1334,22 @@ async function syncToExcel(uri?: vscode.Uri, uris?: vscode.Uri[]): Promise<SyncO
 		vscode.window.showErrorMessage(errorMsg);
 		log(`Sync error: ${error}`, 'syncToExcel', 'error');
 		
-		// If we have a backup, offer to restore it
-		const mFile = uri?.fsPath || vscode.window.activeTextEditor?.document.fileName;
-		if (mFile && backupPath && fs.existsSync(backupPath)) {
+		// Only when the workbook may really be broken. Any other failure leaves it as it was, and then
+		// "restoring" could only throw away something newer than the backup.
+		if (error instanceof WorkbookDamagedError && backup) {
 			const restore = await vscode.window.showErrorMessage(
 				'Sync failed. Restore from backup?',
 				'Restore', 'Keep Current'
 			);
 			if (restore === 'Restore') {
-				const excelFile = await findExcelFile(mFile);
-				if (excelFile) {
-					fs.copyFileSync(backupPath, excelFile);
+				try {
+					restoreWorkbook(backup.at, backup.of);
 					vscode.window.showInformationMessage('Excel file restored from backup.');
-					log(`Restored from backup: ${backupPath}`, 'syncToExcel', 'info');
+					log(`Restored from backup: ${backup.at}`, 'syncToExcel', 'info');
+				} catch (restoreError) {
+					const failed = `Could not restore ${path.basename(backup.of)}: ${restoreError}. The backup is at ${backup.at}`;
+					vscode.window.showErrorMessage(failed);
+					log(failed, 'syncToExcel', 'error');
 				}
 			}
 		}

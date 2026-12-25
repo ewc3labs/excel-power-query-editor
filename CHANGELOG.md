@@ -10,6 +10,25 @@ All notable changes to the "excel-power-query-editor" extension will be document
 
 ---
 
+## [0.7.5] - Unreleased
+
+### Fixed
+
+- **An interrupted sync no longer leaves a half-written workbook (`PQ-05`).** The workbook used to be
+  written in place, so a crash or a dropped network drive partway through broke it, and only the
+  backup could save you. The new version is now finished and checked beside the old one, then swapped
+  in. The workbook's permissions and its "downloaded from the internet" mark are kept.
+- **A workbook saved by something else during a sync is not overwritten.** The sync stops and says so.
+- **Synced workbooks are no longer several times bigger.** Syncing to a closed workbook saved it
+  uncompressed until Excel next saved it: 3.3 times the size, on a typical workbook of ours.
+- **A backup that could not be finished is never offered as something to restore**, and a full disk or
+  a locked file is no longer reported as "the DataMashup format may have changed".
+
+### Tested
+
+- **`.xlsb` and `.xlsm` survive a sync (`PQ-06`).** Everything except the queries is identical, byte for
+  byte, and Excel opens the result and runs the edited query.
+
 
 ## [0.7.4] - 2026-12-24
 

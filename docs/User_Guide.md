@@ -104,10 +104,10 @@ my-data-analysis.xlsx  ← Right-click here
 
 **Sync Process:**
 
-1. **Backup Creation**: `my-data-analysis_backup_2025-07-11_14-30-45.xlsx`
-2. **Content Validation**: Ensures M code is syntactically valid
-3. **Excel Update**: Replaces Power Query content in Excel's DataMashup
-4. **Verification**: Confirms successful write operation
+1. **Check**: refuses a `.m` file it cannot fully read, such as one with an unclosed quote
+2. **Backup**: `my-data-analysis.xlsx.backup.2026-08-15T14-30-00-000Z`
+3. **Write**: finishes and checks the new workbook beside the old one
+4. **Swap**: puts it in place in one step, so an interrupted sync cannot leave half a workbook
 
 ## 🔄 Syncing While the Workbook Is Open
 
@@ -178,7 +178,7 @@ to read the log when it declines — is in [Live Sync](Live_Sync.md).
 **Automatic Backups:**
 
 - Created before every sync operation
-- Timestamped: `filename_backup_YYYY-MM-DD_HH-MM-SS.xlsx`
+- Timestamped: `filename.xlsx.backup.2026-08-15T14-30-00-000Z`
 - Configurable retention limit (default: 5 files per Excel file)
 - Auto-cleanup when limit exceeded
 
@@ -293,7 +293,7 @@ Access via `Ctrl+Shift+P` (Command Palette) or right-click context menus:
 
 1. **Restore from backup** - Use timestamped backup files
 2. **Validate M syntax** - Ensure your Power Query code is syntactically correct
-3. **Enable verbose logging**: Set `verboseMode: true` in settings
+3. **Enable verbose logging**: Set `log.level: "verbose"` in settings
 4. **Check Output panel**: View → Output → "Excel Power Query Editor"
 
 **Debug Mode:**
@@ -328,7 +328,7 @@ Access via `Ctrl+Shift+P` (Command Palette) or right-click context menus:
 **Solutions:**
 
 1. **Reduce backup retention**: Lower `backup.maxFiles` setting
-2. **Use temp folder for backups**: Set `backupLocation: "temp"`
+2. **Use temp folder for backups**: Set `backup.location: "tempFolder"`
 3. **Disable auto-open Excel**: Set `sync.openExcelAfterWrite: false`
 4. **Increase debounce delay**: Higher `sync.debounceMs` for rapid saves
 

@@ -133,7 +133,7 @@ Enable automatic deletion of old backups when the number exceeds maxBackups.
 | Type | `string` |
 | Default | `""` |
 
-Path to use if backupLocation is set to "custom". Can be relative to the workspace root.
+Folder to use when backup.location is "custom". A relative path starts from the workbook's own folder.
 
 ### `excel-power-query-editor.backup.location`
 
@@ -239,7 +239,7 @@ Folder to store backup files: same as Excel file, system temp folder, or a custo
 | Default | `""` |
 | Status | **Deprecated** |
 
-Path to use if backupLocation is set to "custom". Can be relative to the workspace root.
+Folder to use when backup.location is "custom". A relative path starts from the workbook's own folder.
 
 > Deprecated: use excel-power-query-editor.backup.customPath. Migrated automatically.
 
