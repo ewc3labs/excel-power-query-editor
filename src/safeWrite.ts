@@ -49,7 +49,13 @@ function swapWith(extensionPath: string | undefined): Swap {
 			const [was, now] = [fs.statSync(target), fs.statSync(temp)];
 			// A rename makes the file ours. In a shared folder that takes it from its owner.
 			if (was.uid !== now.uid || was.gid !== now.gid) { throw new Error('the workbook has another owner'); }
-			fs.chmodSync(temp, was.mode);
+			// A rename also drops the workbook's access list, which can let more people read it. `cp -p`
+			// carries that over on both systems, and Node cannot. It copies the contents too, so the
+			// new ones go back in afterwards.
+			const bytes = fs.readFileSync(temp);
+			await new Promise<void>((resolve, reject) => execFile('cp', ['-p', target, temp], { timeout: 30_000 },
+				(error, _stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve()));
+			writeThrough(temp, bytes);
 			fs.renameSync(temp, target);
 		};
 	}
@@ -84,16 +90,19 @@ export async function replaceWorkbook(
 	const temp = tempBeside(target);
 	let why: string | undefined;
 	let keepTemp = false;
-	/** Whatever happens next, a complete workbook stays on disk and the user is told where. */
+	/** Keep a complete workbook on disk if at all possible, and tell the user where. */
 	const damaged = (what: string, e: unknown): WorkbookDamagedError => {
 		let copy = temp;
 		keepTemp = holds(temp, bytes);
 		if (!keepTemp) {
 			copy = path.join(os.tmpdir(), path.basename(temp));
-			fs.writeFileSync(copy, bytes);
+			// If this fails too, the caller must still learn that the workbook is damaged, or it
+			// would not offer the backup.
+			try { fs.writeFileSync(copy, bytes); } catch { discard(copy); copy = ''; }
 		}
-		return new WorkbookDamagedError(`${name} ${what} (${(e as Error).message}). `
-			+ `A complete copy with your changes is at ${copy}`);
+		return new WorkbookDamagedError(`${name} ${what} (${(e as Error).message}). ` + (copy
+			? `A complete copy with your changes is at ${copy}`
+			: 'No copy with your changes could be saved, but they are still in your .m file'));
 	};
 	try {
 		try {

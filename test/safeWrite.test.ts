@@ -61,6 +61,25 @@ suite('PQ-05: a workbook is replaced whole or not at all', () => {
 		fs.rmSync(link);
 	});
 
+	test('Mac and Linux: the access list survives', async function () {
+		if (process.platform === 'win32') { this.skip(); }
+		const mac = process.platform === 'darwin';
+		const acl = (file = book) => mac
+			? execFileSync('ls', ['-le', file], { encoding: 'utf8' }).split('\n').slice(1).join('\n')
+			: execFileSync('getfacl', ['-cE', file], { encoding: 'utf8' });
+		if (mac) { execFileSync('chmod', ['+a', 'everyone deny execute', book]); } else { execFileSync('setfacl', ['-m', 'u:12345:r,g::-', book]); }
+		const before = acl();
+		const plain = path.join(dir, 'plain.xlsx');
+		fs.writeFileSync(plain, OLD);
+		assert.notStrictEqual(acl(plain), before, 'a lost access list must be noticeable for this to test anything');
+		fs.rmSync(plain);
+		assert.match(before, mac ? /everyone deny execute/ : /user:12345:r--/);
+		assert.strictEqual(await replaceWorkbook(book, NEW, OLD, repo), undefined);
+		assert.ok(fs.readFileSync(book).equals(NEW));
+		assert.strictEqual(acl(), before);
+		onlyTheBook();
+	});
+
 	test('a read-only workbook is refused before anything is created', async () => {
 		fs.chmodSync(book, 0o444);
 		await assert.rejects(replaceWorkbook(book, NEW, OLD, repo));
@@ -129,6 +148,15 @@ suite('PQ-05: a workbook is replaced whole or not at all', () => {
 		assert.ok(fs.readFileSync(copy).equals(NEW));
 		restoreWorkbook(copy, book);
 		assert.ok(fs.readFileSync(book).equals(NEW));
+	});
+
+	test('a damaged workbook is reported as damaged even when no copy can be saved', async () => {
+		await assert.rejects(replaceWorkbook(book, NEW, OLD, repo, async (temp, target) => {
+			fs.rmSync(target);
+			fs.rmSync(temp);
+			patch('writeFileSync', () => { throw new Error('ENOSPC'); });
+			throw new Error('no swap');
+		}), (e: Error) => e instanceof WorkbookDamagedError && /still in your \.m file/.test(e.message));
 	});
 
 	test('a temporary file that cannot be deleted does not fail a finished sync', async () => {

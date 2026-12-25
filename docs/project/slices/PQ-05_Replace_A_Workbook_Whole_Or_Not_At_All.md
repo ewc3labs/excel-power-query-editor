@@ -25,6 +25,9 @@ beside the old one, confirms the workbook is still the one the sync read, then s
 `ReplaceFile` keeps both. Node cannot call it, so `resources/safe-write/replace-file.ps1` does, for
 about 0.4 seconds a sync.
 
+On Mac and Linux it is a rename, after `cp -p` has copied the workbook's mode and access list onto
+the new file. A bare rename dropped the access list, which could let more people read the workbook.
+
 **It reads the file to learn what happened** instead of trusting an exit code. A swap can report
 failure after working, and `ReplaceFile` has one failure that leaves no workbook at all.
 
